@@ -143,6 +143,8 @@ test('provider endpoints and models are fixed and reject unknown providers', () 
   assert.equal(C.fixedConfig({ provider: 'qwen', model: 'override' }).model, 'qwen3.8-flash');
   const deepseek = C.fixedConfig({ provider: 'deepseek', model: 'override' });
   assert.equal(deepseek.baseUrl, 'https://api.deepseek.com'); assert.equal(deepseek.model, 'deepseek-flash');
+  const mimo = C.fixedConfig({ provider: 'mimo', model: 'override' });
+  assert.equal(mimo.baseUrl, 'https://api.xiaomimimo.com/v1'); assert.equal(mimo.model, 'mimo-v2.6-flash');
   assert.throws(() => C.fixedConfig({ provider: 'other' }));
   assert.throws(() => C.fixedConfig({ provider: '__proto__' }));
 });

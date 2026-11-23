@@ -573,6 +573,19 @@ test('DeepSeek requests always use the specified fixed endpoint and model', asyn
   };
   assert.equal(await r.api.requestAI(r.c, 'test', {}), '{"ok":true}');
 });
+test('MiMo requests use its endpoint, model and JSON response format', async () => {
+  const r = runtime({ provider: 'mimo', ...C.PROVIDERS.mimo });
+  r.context.GM_xmlhttpRequest = args => {
+    assert.equal(args.url, 'https://api.xiaomimimo.com/v1/chat/completions');
+    const body = JSON.parse(args.data);
+    assert.equal(body.model, 'mimo-v2.6-flash');
+    assert.equal(body.response_format.type, 'json_object');
+    assert.equal(args.headers.Authorization, 'Bearer ' + r.c.apiKey);
+    queueMicrotask(() => args.onload({ status: 200, responseText: JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }) }));
+    return { abort() {} };
+  };
+  assert.equal(await r.api.requestAI(r.c, 'test', {}), '{"ok":true}');
+});
 test('a changed legacy destination cannot silently reuse stored credentials', () => {
   const r = runtime({ baseUrl: 'https://legacy.example/v1' });
   assert.throws(() => r.api.requestAI(r.c, 'test', {}), /重新填写/);

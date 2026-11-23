@@ -8,7 +8,8 @@
   // Public provider settings are fixed here. Credentials remain in Tampermonkey storage.
   const PROVIDERS = Object.freeze({
     qwen: Object.freeze({ baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3.8-flash' }),
-    deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' })
+    deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }),
+    mimo: Object.freeze({ baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash' })
   });
   const SCORING = Object.freeze([
     { key: 'skills', label: '核心技能与工作内容', max: 30 },

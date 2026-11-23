@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOSS AI 求职助手
 // @namespace    local.boss-ai
-// @version      0.2.15
+// @version      0.2.16
 // @updateURL    https://7355608.site/userscripts/boss-ai.meta.js
 // @downloadURL  https://7355608.site/userscripts/boss-ai.user.js
 // @description  AI 职位筛选、受控沟通与北京时间调度；请先校准页面
@@ -20,6 +20,7 @@
 // @grant        GM_registerMenuCommand
 // @connect      maas.qianwenaiapi.com
 // @connect      api.deepseek.com
+// @connect      api.xiaomimimo.com
 // @connect      self
 // @run-at       document-idle
 // @noframes
@@ -356,7 +357,8 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
   // Public provider settings are fixed here. Credentials remain in Tampermonkey storage.
   const PROVIDERS = Object.freeze({
     qwen: Object.freeze({ baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3.8-flash' }),
-    deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' })
+    deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }),
+    mimo: Object.freeze({ baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash' })
   });
   const SCORING = Object.freeze([
     { key: 'skills', label: '核心技能与工作内容', max: 30 },
@@ -1224,7 +1226,7 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
 
 (function () {
   'use strict';
-  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.15';
+  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.16';
   const C = globalThis.BossCore, { Adapter, DEFAULT_PROFILE } = globalThis.BossAdapter;
   const prefix = 'bossai.v1.', owner = crypto.randomUUID();
   const get = (k, fallback = null) => GM_getValue(prefix + k, fallback);
@@ -2299,7 +2301,7 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
       <p class="muted">清空会停止当前任务、取消待处理发送并清空列表；保留内部去重记录、计数及配置，避免重复联系。</p>
       <p class="muted">仅筛选职位并发送首次招呼，不巡检私信或自动回复。Key 保存在油猴本地存储，不会随配置导出。后台冻结可能延迟启动；到停止时间不补发。</p>
       <details open><summary>指定岗位链接</summary><input id="manualJobUrl" type="url" placeholder="粘贴https://www.zhipin.com/job_detail/…html"><div class="actions"><button id="enqueueJob">加入链接队列</button><button id="clearQueuedJobs">清空等待链接</button></div><p class="muted">当前岗位流程结束后优先处理，仍遵守评分、授权、额度、间隔和去重。未运行时保存，开始任务后处理。</p><pre id="manualQueue"></pre></details>
-      <form id="form"><div class="row"><div><label>供应商</label><select name="provider"><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option></select></div><div><label>模型名称（固定）</label><input name="model" readonly></div></div>
+      <form id="form"><div class="row"><div><label>供应商</label><select name="provider"><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option><option value="mimo">小米 MiMo</option></select></div><div><label>模型名称（固定）</label><input name="model" readonly></div></div>
       <label>Base URL（固定，随供应商切换）</label><input name="baseUrl" type="url" readonly>
       <label>API Key</label><input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="仅本地保存，不输出日志">
       <div class="actions"><button type="button" id="test">测试连接</button><button type="button" id="testFull">测试完整分析（不发送消息）</button></div><pre id="aiTestOutput"></pre>

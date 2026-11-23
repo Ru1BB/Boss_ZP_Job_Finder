@@ -16,3 +16,6 @@ test('update links point to the intended HTTPS domain and stable file names', ()
   assert.equal(meta.match(/^\/\/ @downloadURL\s+(\S+)/m)[1], 'https://7355608.site/userscripts/boss-ai.user.js');
   assert.match(meta, /^\/\/ @namespace\s+local\.boss-ai$/m);
 });
+test('userscript permits the MiMo API domain', () => {
+  assert.match(meta, /^\/\/ @connect\s+api\.xiaomimimo\.com$/m);
+});
