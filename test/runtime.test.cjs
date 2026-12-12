@@ -563,15 +563,27 @@ test('GM permission failures and status-zero responses provide safe diagnostics'
     await assert.rejects(r.api.requestAI(r.c, 'test', {}), e => e.message.includes('@connect maas.qianwenaiapi.com') && !e.message.includes('fake-test-key'));
   }
 });
-test('DeepSeek requests always use the specified fixed endpoint and model', async () => {
+test('DeepSeek Flash and Pro share authentication and use the selected model on every request', async () => {
   const r = runtime({ provider: 'deepseek', ...C.PROVIDERS.deepseek });
+  const calls = [];
   r.context.GM_xmlhttpRequest = args => {
-    assert.equal(args.url, 'https://api.deepseek.com/chat/completions');
-    assert.equal(JSON.parse(args.data).model, 'deepseek-flash');
-    queueMicrotask(() => args.onload({ status: 200, responseText: JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }) }));
+    calls.push(args);
+    const message = { reasoning_content: 'ignored', content: '{"ok":true}' };
+    queueMicrotask(() => args.onload({ status: 200, responseText: JSON.stringify({ choices: [{ message }] }) }));
     return { abort() {} };
   };
-  assert.equal(await r.api.requestAI(r.c, 'test', {}), '{"ok":true}');
+  const models = ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-flash'];
+  for (const model of models) await r.api.testConnection({ ...r.c, model });
+  assert.deepEqual(calls.map(args => JSON.parse(args.data).model), models);
+  for (const args of calls) {
+    assert.equal(args.url, 'https://api.deepseek.com/chat/completions');
+    assert.equal(args.headers.Authorization, 'Bearer ' + r.c.apiKey);
+    const body = JSON.parse(args.data);
+    assert.equal(body.stream, false);
+    assert.equal(body.response_format.type, 'json_object');
+    assert.equal('temperature' in body, false);
+    assert.match(body.messages[0].content, /json/i);
+  }
 });
 test('MiMo requests use its endpoint, model and JSON response format', async () => {
   const r = runtime({ provider: 'mimo', ...C.PROVIDERS.mimo });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOSS AI 求职助手
 // @namespace    local.boss-ai
-// @version      0.2.16
+// @version      0.2.17
 // @updateURL    https://7355608.site/userscripts/boss-ai.meta.js
 // @downloadURL  https://7355608.site/userscripts/boss-ai.user.js
 // @description  AI 职位筛选、受控沟通与北京时间调度；请先校准页面
@@ -360,6 +360,10 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
     deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }),
     mimo: Object.freeze({ baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash' })
   });
+  const DEEPSEEK_MODELS = Object.freeze({
+    [PROVIDERS.deepseek.model]: 'Flash',
+    'deepseek-v4-pro': 'Pro'
+  });
   const SCORING = Object.freeze([
     { key: 'skills', label: '核心技能与工作内容', max: 30 },
     { key: 'experience', label: '项目经历与可迁移能力', max: 20 },
@@ -431,6 +435,9 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
     const provider = raw.provider ?? 'qwen';
     if (!Object.hasOwn(PROVIDERS, provider)) fail('不支持的供应商');
     const preset = PROVIDERS[provider], c = { ...defaults(), ...raw, ...preset, provider };
+    if (provider === 'deepseek' && typeof raw.model === 'string' && Object.hasOwn(DEEPSEEK_MODELS, raw.model)) {
+      c.model = raw.model;
+    }
     delete c.maxReplies; delete c.resumeName; c.profile = sanitizeProfile(c.profile);
     delete c.verifyChatWindow; // Retired option: chat identity is no longer compared.
     delete c.beforeFillSeconds;
@@ -667,7 +674,7 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
     }
     return compacted;
   }
-  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
+  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, DEEPSEEK_MODELS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
     sensitive, decide, allowed, createTask, canSend, emptyState, clearActivity, hardFilter, reserve, publicConfig, leaseWinner, temporaryFailure, runtimeStats, compactHistory, employmentUrl, jobLink, dailySalaryMinimum, salaryBlocked };
 });
 
@@ -1226,7 +1233,7 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
 
 (function () {
   'use strict';
-  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.16';
+  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.17';
   const C = globalThis.BossCore, { Adapter, DEFAULT_PROFILE } = globalThis.BossAdapter;
   const prefix = 'bossai.v1.', owner = crypto.randomUUID();
   const get = (k, fallback = null) => GM_getValue(prefix + k, fallback);
@@ -1468,7 +1475,8 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
     const target = C.endpoint(c.baseUrl);
     if (!Number.isInteger(c.aiTimeoutSeconds) || c.aiTimeoutSeconds < 30 || c.aiTimeoutSeconds > 600) throw new Error('AI 请求等待上限必须是30到600秒的整数');
     const timeoutMs = c.aiTimeoutSeconds * 1000, startedAt = Date.now();
-    const requestBody = JSON.stringify({ model: c.model, stream: false, temperature: 0.2,
+    // DeepSeek defaults to thinking mode, which ignores temperature.
+    const requestBody = JSON.stringify({ model: c.model, stream: false, temperature: c.provider === 'deepseek' ? undefined : 0.2,
       response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }] });
     const timeoutError = () => new Error(`${purpose}请求超时（等待上限${c.aiTimeoutSeconds}秒，请求正文约${requestBody.length}字符）。可在“运行与间隔”调整AI等待上限；连接测试仅验证短请求。`);
     return new Promise((resolve, reject) => {
@@ -2301,7 +2309,9 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
       <p class="muted">清空会停止当前任务、取消待处理发送并清空列表；保留内部去重记录、计数及配置，避免重复联系。</p>
       <p class="muted">仅筛选职位并发送首次招呼，不巡检私信或自动回复。Key 保存在油猴本地存储，不会随配置导出。后台冻结可能延迟启动；到停止时间不补发。</p>
       <details open><summary>指定岗位链接</summary><input id="manualJobUrl" type="url" placeholder="粘贴https://www.zhipin.com/job_detail/…html"><div class="actions"><button id="enqueueJob">加入链接队列</button><button id="clearQueuedJobs">清空等待链接</button></div><p class="muted">当前岗位流程结束后优先处理，仍遵守评分、授权、额度、间隔和去重。未运行时保存，开始任务后处理。</p><pre id="manualQueue"></pre></details>
-      <form id="form"><div class="row"><div><label>供应商</label><select name="provider"><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option><option value="mimo">小米 MiMo</option></select></div><div><label>模型名称（固定）</label><input name="model" readonly></div></div>
+      <form id="form"><div class="row"><div><label for="provider">供应商</label><select id="provider" name="provider"><option value="qwen">Qwen</option><option value="deepseek">DeepSeek</option><option value="mimo">小米 MiMo</option></select></div>
+      <div><label for="model">模型</label><select id="model" name="model"></select></div></div>
+      <p class="muted" id="deepseekHint" hidden>Flash 和 Pro 共用同一个 API Key。切换模型后请保存配置。</p>
       <label>Base URL（固定，随供应商切换）</label><input name="baseUrl" type="url" readonly>
       <label>API Key</label><input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="仅本地保存，不输出日志">
       <div class="actions"><button type="button" id="test">测试连接</button><button type="button" id="testFull">测试完整分析（不发送消息）</button></div><pre id="aiTestOutput"></pre>
@@ -2340,8 +2350,16 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
       <details open><summary>职位、招呼与待处理</summary><div id="entries"></div></details><details><summary>运行记录</summary><div id="logs"></div></details>
       </main></section>`;
     const q = id => shadow.getElementById(id), form = q('form');
+    function loadModels(provider) {
+      const select = form.elements.model, preset = C.PROVIDERS[provider];
+      const options = provider === 'deepseek' ? C.DEEPSEEK_MODELS : { [preset.model]: preset.model };
+      select.replaceChildren(...Object.entries(options).map(([id, label]) => new Option(label, id)));
+      select.disabled = select.options.length === 1;
+      q('deepseekHint').hidden = provider !== 'deepseek';
+    }
     function load(c) {
       c = C.fixedConfig(c);
+      loadModels(c.provider);
       for (const el of form.elements) if (el.name && el.name in c) {
         if (el.type === 'checkbox') el.checked = !!c[el.name];
         else el.value = el.name === 'profile' ? JSON.stringify(c.profile, null, 2) : c[el.name];
@@ -2401,10 +2419,16 @@ return LocalResumeReader; })(); return localReader.extract(...args); } };
       put('config', c); notify('配置已保存');
     });
     form.elements.provider.onchange = () => {
+      importEpoch++;
       const preset = C.PROVIDERS[form.elements.provider.value];
+      loadModels(form.elements.provider.value);
       form.elements.baseUrl.value = preset.baseUrl; form.elements.model.value = preset.model;
       form.elements.apiKey.value = '';
-      notify('已切换固定接口和模型，请填写此供应商的 Key。保存配置后才影响运行任务。');
+      notify('已切换供应商，请填写对应的 Key 并保存配置。');
+    };
+    form.elements.model.onchange = () => {
+      importEpoch++;
+      notify('已切换模型，沿用当前 DeepSeek Key。请保存配置后再运行任务。');
     };
     async function runAITest(full = false) {
       if (state().task?.status === 'running' || busy || apiTesting) throw new Error('请先停止任务，再测试连接');

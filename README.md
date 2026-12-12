@@ -1,6 +1,6 @@
 # BOSS AI 求职助手
 
-当前脚本版本：**0.2.16**。
+当前脚本版本：**0.2.17**。
 
 0.1.47 动作等待改为按实际截止时间计时，后台回调延迟不再导致重复补等。状态区区分整个流程耗时和当前阶段计划/剩余等待（含随机延迟），工作页已有阶段进展后不再提示未加载注册。浏览器冻结仍可能让实际执行晚于计划，但恢复后不会继续扣减名义0.5秒而反复等待。
 
@@ -40,15 +40,17 @@ Chrome + Tampermonkey 油猴脚本。通过悬浮面板配置简历、求职偏�
 
 ## AI 配置与简历导入
 
-仅使用 OpenAI 兼容的非流式 `chat/completions` 请求。以下公开地址和模型固定在 `src/core.js`，面板只读展示；请求自动追加 `/chat/completions`。
+仅使用 OpenAI 兼容的非流式 `chat/completions` 请求。服务地址和可用模型由 `src/core.js` 预设，请求自动追加 `/chat/completions`。
 
 | 供应商 | Base URL | 模型 |
 | --- | --- | --- |
 | Qwen | `https://maas.qianwenaiapi.com/compatible-mode/v1` | `qwen3.8-flash` |
-| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
+| DeepSeek | `https://api.deepseek.com` | Flash（`deepseek-flash`，默认）或 Pro（`deepseek-v4-pro`） |
 | 小米 MiMo | `https://api.xiaomimimo.com/v1` | `mimo-v2.6-flash` |
 
-Qwen 选项使用上述用户指定服务的 Key，不要混用其它 Qwen 平台的 Key。模型能否调用取决于服务商及账号权限。切换供应商会清空 Key 输入框；旧配置地址与固定地址不同时，会清空 Key 并关闭自动发送。配置导入不能覆盖固定地址或模型。更换服务需修改源码配置及构建头部的 `@connect` 域名，再重新构建。
+选择 DeepSeek 后，在「模型」中选择 Flash 或 Pro。升级后原有 Flash 配置和 Key 继续有效，切换模型无需重新填写 Key。连接测试、完整分析测试和简历整理使用表单中的模型。停止任务后点击「保存配置」，后续任务会使用已保存的选择。模型名称与接口见 [DeepSeek 官方文档](https://api-docs.deepseek.com/zh-cn/)。
+
+Qwen 选项使用上述用户指定服务的 Key，不要混用其它 Qwen 平台的 Key。模型能否调用取决于服务商及账号权限。切换供应商会清空 Key 输入框；旧配置地址与固定地址不同时，会清空 Key 并关闭自动发送。配置导入只接受预设模型，未指定或无法识别的 DeepSeek 模型按 Flash 处理。导出文件不含 Key，导入后需重新填写。更换服务需修改源码配置及构建头部的 `@connect` 域名，再重新构建。
 
 简历可手动粘贴，也可在停止任务后点击“导入简历并用AI整理”，选择文字版 PDF、DOCX、TXT 或 MD。原文件在浏览器本地解析，仅提取文字提交给所选 AI；整理结果校验原文依据后自动填入简历栏，核对后仍需点击“保存配置”。限制为 10MB、20 页 PDF、60000 字；不支持扫描件 OCR、加密 PDF 和旧 DOC。失败时保留原简历文字。这个导入功能与向招聘者发送附件无关，不修改 BOSS 上的简历。
 
@@ -223,3 +225,5 @@ npm run check
 0.2.15 新增首条招呼附带插件介绍和 GitHub 链接的开关，默认开启。
 
 0.2.16：新增小米 MiMo V2.6 Flash 供应商配置。
+
+0.2.17 新增 DeepSeek Pro。Flash 和 Pro 共用原有 Key，旧配置继续使用 Flash。

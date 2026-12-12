@@ -11,6 +11,10 @@
     deepseek: Object.freeze({ baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' }),
     mimo: Object.freeze({ baseUrl: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash' })
   });
+  const DEEPSEEK_MODELS = Object.freeze({
+    [PROVIDERS.deepseek.model]: 'Flash',
+    'deepseek-v4-pro': 'Pro'
+  });
   const SCORING = Object.freeze([
     { key: 'skills', label: '核心技能与工作内容', max: 30 },
     { key: 'experience', label: '项目经历与可迁移能力', max: 20 },
@@ -82,6 +86,9 @@
     const provider = raw.provider ?? 'qwen';
     if (!Object.hasOwn(PROVIDERS, provider)) fail('不支持的供应商');
     const preset = PROVIDERS[provider], c = { ...defaults(), ...raw, ...preset, provider };
+    if (provider === 'deepseek' && typeof raw.model === 'string' && Object.hasOwn(DEEPSEEK_MODELS, raw.model)) {
+      c.model = raw.model;
+    }
     delete c.maxReplies; delete c.resumeName; c.profile = sanitizeProfile(c.profile);
     delete c.verifyChatWindow; // Retired option: chat identity is no longer compared.
     delete c.beforeFillSeconds;
@@ -318,6 +325,6 @@
     }
     return compacted;
   }
-  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
+  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, DEEPSEEK_MODELS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
     sensitive, decide, allowed, createTask, canSend, emptyState, clearActivity, hardFilter, reserve, publicConfig, leaseWinner, temporaryFailure, runtimeStats, compactHistory, employmentUrl, jobLink, dailySalaryMinimum, salaryBlocked };
 });

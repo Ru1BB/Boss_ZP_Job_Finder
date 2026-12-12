@@ -148,6 +148,21 @@ test('provider endpoints and models are fixed and reject unknown providers', () 
   assert.throws(() => C.fixedConfig({ provider: 'other' }));
   assert.throws(() => C.fixedConfig({ provider: '__proto__' }));
 });
+test('DeepSeek defaults to Flash and persists Pro without changing the key or exporting it', () => {
+  const legacy = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'test-key' };
+  const flash = C.fixedConfig(legacy);
+  assert.equal(flash.model, 'deepseek-flash');
+  const pro = C.fixedConfig({ ...flash, model: 'deepseek-v4-pro' });
+  assert.equal(pro.apiKey, legacy.apiKey);
+  assert.equal(pro.model, 'deepseek-v4-pro');
+  assert.equal(C.fixedConfig({ ...pro, model: flash.model }).apiKey, legacy.apiKey);
+  const exported = C.publicConfig(pro);
+  assert.equal('apiKey' in exported, false);
+  assert.equal(C.fixedConfig(exported).model, pro.model);
+  assert.equal(C.fixedConfig({ ...pro, model: '__proto__' }).model, flash.model);
+  assert.equal(C.fixedConfig({ ...pro, provider: 'mimo' }).apiKey, '');
+  assert.equal(C.fixedConfig({ ...pro, provider: 'mimo' }).model, C.PROVIDERS.mimo.model);
+});
 test('legacy endpoint migration clears credentials only when destination changes', () => {
   const same = C.fixedConfig({ ...C.defaults(), apiKey: 'test-key', model: 'legacy-model' });
   assert.equal(same.apiKey, 'test-key'); assert.equal(same.model, 'qwen3.8-flash');
