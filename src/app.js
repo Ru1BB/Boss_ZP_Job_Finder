@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.17';
+  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.18';
   const C = globalThis.BossCore, { Adapter, DEFAULT_PROFILE } = globalThis.BossAdapter;
   const prefix = 'bossai.v1.', owner = crypto.randomUUID();
   const get = (k, fallback = null) => GM_getValue(prefix + k, fallback);
@@ -118,7 +118,7 @@
     if (s.task?.status === 'running') throw new Error('任务正在运行，请先停止再新建任务');
     const pending = get('command'); if (pending) put('cancel.' + pending.id, true);
     s.task = C.createTask(c, Date.now(), source); s.task.searchUrl = C.employmentUrl(location.href, c); s.task.leaseToken = owner;
-    s.task.employmentMode = c.internshipOnly ? '实习' : '全职';
+    s.task.employmentMode = C.EMPLOYMENT_LABELS[c.employmentMode];
     if (source === 'manual') s.blockedWindow = '';
     put('stopRequest', null); put('command', null);
     log(s, c.autoSend ? '自动任务开始' : '试运行开始：不向招聘者发送任何内容'); persist(s);
@@ -336,7 +336,11 @@
   }
   async function analyze(c, job) { return retryAI(() => analyzeOnce(c, job), '职位分析'); }
   async function analyzeOnce(c, job) {
-    const result = C.scoredAnalysis(await requestAI(c, systemBase + C.scoringPrompt + '返回 {"scoreBreakdown":{"skills":数字,"experience":数字,"requirements":数字,"preferences":数字,"bonus":数字},"hasBonusRequirements":布尔值,"suitable":布尔值,"uncertain":布尔值,"reason":"分项依据与主要扣分理由","doubts":["疑点"],"greeting":"招呼及真实经历介绍","greetingEvidence":["简历原文逐字摘录"]}。信息不足时如实列出疑点，但 suitable 和 uncertain 仅供参考，不参与发送拦截；' + (job.manualLink ? '该岗位来自用户输入的职位链接，未经过搜索页工作类型筛选；结合岗位原文与用户当前求职类型（' + (c.internshipOnly ? '实习' : '全职') + '）评估偏好匹配，不得假定它已符合搜索类型' : 'BOSS搜索已限定所选实习或全职类型') + '，职位通过城市条件后，只按脚本加总的 score 是否达到用户阈值决定是否进入发送队列。无论评分与标记如何，都必须生成有正文的非空招呼，不得因疑点拒绝生成。招呼优先100到180字：表达岗位意向，介绍1到2项与核心工作相关的真实个人经历，写清做过什么、使用的技术及实际承担的内容，最后表达沟通意愿。没有高度相关经历时选择简历中关联较弱但可迁移的真实经历，明确适用边界，不冒充直接经验；没有项目经历就介绍已有技能或学习经历，不虚构项目、工作年限、职责、规模、成果数字或技能熟练度，不把AI辅助编程扩写成模型训练或Agent/RAG工程经验。greetingEvidence返回1到3条简历中逐字存在的依据，每条4到200字，必须支持招呼中的经历介绍。招呼不得出现个人姓名、联系方式、面试确认或薪资承诺。',
+    const mode = C.EMPLOYMENT_LABELS[c.employmentMode];
+    const searchContext = job.manualLink
+      ? '该岗位来自用户输入的职位链接，未经过搜索页工作类型筛选。结合岗位原文与用户当前求职类型（' + mode + '）评估偏好匹配，不得假定它已符合搜索类型'
+      : 'BOSS搜索已限定求职类型为' + mode;
+    const result = C.scoredAnalysis(await requestAI(c, systemBase + C.scoringPrompt + '返回 {"scoreBreakdown":{"skills":数字,"experience":数字,"requirements":数字,"preferences":数字,"bonus":数字},"hasBonusRequirements":布尔值,"suitable":布尔值,"uncertain":布尔值,"reason":"分项依据与主要扣分理由","doubts":["疑点"],"greeting":"招呼及真实经历介绍","greetingEvidence":["简历原文逐字摘录"]}。信息不足时如实列出疑点，但 suitable 和 uncertain 仅供参考，不参与发送拦截；' + searchContext + '，职位通过城市条件后，只按脚本加总的 score 是否达到用户阈值决定是否进入发送队列。无论评分与标记如何，都必须生成有正文的非空招呼，不得因疑点拒绝生成。招呼优先100到180字：表达岗位意向，介绍1到2项与核心工作相关的真实个人经历，写清做过什么、使用的技术及实际承担的内容，最后表达沟通意愿。没有高度相关经历时选择简历中关联较弱但可迁移的真实经历，明确适用边界，不冒充直接经验；没有项目经历就介绍已有技能或学习经历，不虚构项目、工作年限、职责、规模、成果数字或技能熟练度，不把AI辅助编程扩写成模型训练或Agent/RAG工程经验。greetingEvidence返回1到3条简历中逐字存在的依据，每条4到200字，必须支持招呼中的经历介绍。招呼不得出现个人姓名、联系方式、面试确认或薪资承诺。',
       { resume: c.resume, preferences: c.preferences, screeningInstructions: c.screeningPrompt, greetingInstructions: c.greetingPrompt, job: jobForAI(job) }, '职位分析'), c.resume, { recoverEvidence: true });
     if (result.evidenceRecovered && state().task?.status === 'running' && owned()) {
       const s = state(); log(s, '招呼依据不足：已改为引用真实简历片段或中性招呼，继续任务'); persist(s);
@@ -657,16 +661,16 @@
       if (s.task.healthProbe) { delete s.task.healthProbe; log(s, '页面复查通过，自动继续原任务'); persist(s); }
       if (!location.pathname.includes('/web/geek/jobs')) throw new Error('主标签页已离开搜索页，暂停任务');
       const employmentTarget = C.employmentUrl(location.href, c);
-      const selectedEmployment = new URL(location.href).searchParams.getAll('jobType');
-      if (selectedEmployment.length !== 1 || selectedEmployment[0] !== (c.internshipOnly ? '1902' : '1901')) {
+      if (employmentTarget !== location.href) {
+        // Never process cards or queued actions before both filters have been applied.
         if (s.task.employmentSync && Date.now() - s.task.employmentSync.at < 10000) return;
         const attempts = (s.task.employmentSync?.attempts || 0) + 1;
-        if (attempts > 3) throw new Error('BOSS工作类型筛选未生效，请在搜索页核对实习/全职选择后重新启动');
+        if (attempts > 3) throw new Error('BOSS 筛选未生效，请核对' + (c.employmentMode === 'campus' ? '全职和应届生' : C.EMPLOYMENT_LABELS[c.employmentMode]) + '筛选后重新启动');
         s.task.employmentSync = { at: Date.now(), attempts };
-        s.task.searchUrl = employmentTarget; s.task.employmentMode = c.internshipOnly ? '实习' : '全职';
+        s.task.searchUrl = employmentTarget; s.task.employmentMode = C.EMPLOYMENT_LABELS[c.employmentMode];
         log(s, '正在同步BOSS求职类型：' + s.task.employmentMode + '，载入后继续原任务'); persist(s); location.assign(employmentTarget); return;
       }
-      if (s.task.employmentSync) { delete s.task.employmentSync; log(s, 'BOSS求职类型已确认：' + (c.internshipOnly ? '实习' : '全职')); persist(s); }
+      if (s.task.employmentSync) { delete s.task.employmentSync; log(s, 'BOSS求职类型已确认：' + C.EMPLOYMENT_LABELS[c.employmentMode]); persist(s); }
       let manualCard = null;
       const waitingLinks = manualRequests().filter(x => x.status === 'queued' || x.status === 'processing' && x.taskId !== taskId);
       const linksPending = waitingLinks.length > 0 || !!s.task.currentManualKey;
@@ -796,7 +800,7 @@
       const job = await command('inspect', { job: card }, taskId);
       if (!still(taskId)) return;
       job.manualLink = !!state().task.currentManualKey;
-      job.searchEmploymentType = job.manualLink ? '用户指定链接，未经过搜索页类型筛选；当前偏好：' + (c.internshipOnly ? '实习' : '全职') : c.internshipOnly ? '实习' : '全职';
+      job.searchEmploymentType = (job.manualLink ? '用户指定链接，未经过搜索页类型筛选；当前偏好：' : '') + C.EMPLOYMENT_LABELS[c.employmentMode];
       const key = job.recruiterId ? C.pair(job) : 'unidentified:' + job.jobId;
       const previous = state().entries[key], retryApproved = !!previous?.retryApproved;
       const recovered = state(); let clearedRetry = false;
@@ -1069,7 +1073,12 @@
       .launch,.primary{background:#087e77;color:#fff;border:0}.danger{background:#a52c36;color:white;border:0}.muted{color:#5b6e79;font-size:12px} .warn{color:#925113}
       .panel{display:none;width:min(520px,95vw);max-height:88vh;overflow:auto;background:#fff;border:1px solid #c8dbdd;border-radius:14px;box-shadow:0 12px 50px #102c3a40}
       header{position:sticky;top:0;z-index:2;padding:16px 18px;background:#eaf6f4;display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #c8dbdd}header h2{min-width:0}header #close{flex-shrink:0}h2{font-size:17px;margin:0}main{padding:16px}label{display:block;margin:9px 0 4px;font-size:13px}
-      input:not([type=checkbox]),textarea,select{width:100%;border:1px solid #bdcdd4;border-radius:6px;padding:8px;color:#172b3a;background:#fff}textarea{min-height:74px;resize:vertical}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.actions{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}details{border-top:1px solid #e1e9eb;margin-top:14px;padding-top:10px}summary{cursor:pointer;font-weight:600}.status{white-space:pre-wrap;padding:10px;background:#f2f6f8;border-radius:7px;font-size:12px}.entry{border-bottom:1px solid #dfe7e9;padding:10px 0}.entry p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#087e77}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px} .pill{border-radius:10px;background:#eaf6f4;padding:2px 6px;font-size:12px}
+      input:not([type=checkbox]):not([type=radio]),textarea,select{width:100%;border:1px solid #bdcdd4;border-radius:6px;padding:8px;color:#172b3a;background:#fff}textarea{min-height:74px;resize:vertical}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.actions{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}details{border-top:1px solid #e1e9eb;margin-top:14px;padding-top:10px}summary{cursor:pointer;font-weight:600}.status{white-space:pre-wrap;padding:10px;background:#f2f6f8;border-radius:7px;font-size:12px}.entry{border-bottom:1px solid #dfe7e9;padding:10px 0}.entry p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#087e77}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px} .pill{border-radius:10px;background:#eaf6f4;padding:2px 6px;font-size:12px}
+      .modes{border:0;min-width:0;margin:9px 0 0;padding:0}.modes legend{padding:0;font-size:13px;margin-bottom:4px}
+      .choices{display:flex;gap:5px}.choices label{display:flex;flex:1;align-items:center;justify-content:center;gap:4px;min-height:39px;margin:0;cursor:pointer;border:1px solid #bdcdd4;border-radius:6px}
+      .choices input{margin:0;accent-color:#087e77}.choices label:has(:checked){background:#eaf6f4;color:#08645f;border-color:#087e77;font-weight:600}
+      #minDailySalary:disabled{background:#eef2f4;color:#697984;border-color:#d9e1e5;cursor:not-allowed}
+      @media(max-width:460px){.row.job-preferences{grid-template-columns:1fr;gap:0}}
       </style><button class="launch" id="launch">💼 AI 求职助手</button>
       <section class="panel" id="panel"><header><h2>AI 求职助手 v${VERSION} <span class="pill">正式版</span></h2><button id="close">收起</button></header><main>
       <div id="status" class="status"></div><div class="actions"><button class="primary" id="start">开始新任务</button><button class="danger" id="stop">立即停止</button><button id="clearActivity">清空日志与待处理</button><button id="clearWorker">清理残留工作页</button></div>
@@ -1088,11 +1097,13 @@
       <div class="actions"><button type="button" id="resumeImport">导入简历并用AI整理</button><input id="resumeFile" type="file" accept=".pdf,.docx,.txt,.md" hidden></div>
       <p class="muted">支持文字版PDF、DOCX、TXT、MD，最多10MB/20页。原文件仅在浏览器本地解析，提取文字提交给当前AI供应商；整理结果自动填入上方简历栏，核对后点击保存配置。扫描版PDF不支持OCR。只整理已有事实，不编造经历。</p><pre id="resumeProgress"></pre>
       <label>求职偏好</label><textarea name="preferences" placeholder="岗位方向、技能、期望薪资、每周可实习天数等"></textarea>
-      <div class="row"><div><label><input type="checkbox" name="internshipOnly"> 找实习（默认勾选；取消则找全职）</label></div><div><label>必需工作城市</label><input name="requiredCity" placeholder="北京"></div></div>
-      <p class="muted">勾选使用BOSS求职类型“实习”（jobType=1902），取消勾选使用“全职”（jobType=1901）。启动和类别切换后核对网址筛选；不根据日薪、职位文字或AI分数推断工作类型。城市默认北京，地点不明仍转人工。</p>
+      <div class="row job-preferences"><fieldset class="modes"><legend>求职类型</legend><div class="choices">
+        ${Object.entries(C.EMPLOYMENT_LABELS).map(([mode, label]) => `<label><input type="radio" name="employmentMode" value="${mode}">${label}</label>`).join('')}
+      </div></fieldset><div><label for="requiredCity">必需工作城市</label><input id="requiredCity" name="requiredCity" placeholder="北京"></div></div>
+      <p class="muted">校招同时筛选全职和应届生，不限制最低日薪。启动、刷新和切换类别时自动核对筛选条件。工作地点不明的岗位转人工确认。</p>
       <details open><summary>运行与间隔</summary><label><input type="checkbox" name="scheduleEnabled"> 启用每日定时（北京时间）</label>
       <label><input type="checkbox" name="switchCategoryOnExhausted"> 当前类别遍历完后切换下一个岗位类别</label>
-      <p class="muted">自动读取页面左上角及“更多”中的类别，按页面顺序点选轮换，无需输入名称；末尾轮换回第一个。顶部和折叠菜单中的同名副本合并，优先点击可见入口。不清空已读和发送记录、不重置额度，不点击新增或编辑求职期望。切换未确认时刷新续跑；仍按所选城市和实习/全职类型搜索。</p>
+      <p class="muted">自动读取页面左上角及“更多”中的类别，按页面顺序点选轮换，无需输入名称；末尾轮换回第一个。顶部和折叠菜单中的同名副本合并，优先点击可见入口。不清空已读和发送记录、不重置额度，不点击新增或编辑求职期望。切换未确认时刷新续跑；沿用所选城市和求职类型。</p>
       <div class="row"><div><label>开始时间</label><input type="time" name="startTime"></div><div><label>停止时间（可跨午夜）</label><input type="time" name="stopTime"></div></div>
       <div class="row"><div><label>每次任务最多首聊次数</label><input type="number" name="maxContacts" min="1" max="500"></div><div><label>招呼发送最小间隔 / 秒</label><input type="number" name="sendIntervalSeconds" min="1"></div></div>
       <label>打开职位前等待 / 秒</label><input type="number" name="beforeOpenSeconds" min="0" max="3600">
@@ -1101,9 +1112,10 @@
       <div class="row"><div><label>共用随机延迟最小 / 秒</label><input type="number" name="refreshMinSeconds" min="1" max="3600"></div><div><label>共用随机延迟最大 / 秒</label><input type="number" name="refreshMaxSeconds" min="1" max="3600"></div></div>
       <label>AI 请求等待上限 / 秒</label><input type="number" name="aiTimeoutSeconds" min="30" max="600"><p class="muted">默认180秒，可设30–600秒；用于等待完整AI响应，与刷新及发送间隔独立。服务商端的超时不一定随此设置延长。超时按最多3次AI尝试处理，连续失败才暂停；不重试发送点击。</p>
       <p class="muted">默认每轮独立随机等待 10–60 秒；读取完一个职位后刷新搜索页。翻页和滚动也使用随机等待，不重复分析已读职位。AI/加载耗时另计，不保证精确刷新时刻。</p>
-      <label>最低日薪 / 元（0为不限制）</label><input type="number" name="minDailySalary" min="0" max="1000000" step="1"><p class="muted">明确读取到日薪时按范围下限比较；低于该值不分析、不点击沟通、不发招呼。未读到日薪或仅有月薪时继续原流程。</p>
+      <label for="minDailySalary">最低日薪 / 元（0 为不限制）</label><input id="minDailySalary" type="number" name="minDailySalary" min="0" max="1000000" step="1" aria-describedby="salaryHint">
+      <p class="muted" id="salaryHint" aria-live="polite"></p>
       <label>AI 匹配阈值 / 100</label><input type="number" name="threshold" min="0" max="100"></details>
-      <p class="muted">BOSS按所选实习/全职类型筛选，职位符合城市条件且分数达到阈值即可进入发送队列。AI 的“适合/不确定”标记和疑点仅供参考；实际发送仍需授权、窗口和输入框可用，并遵守去重、间隔和额度。</p>
+      <p class="muted">BOSS 按所选求职类型筛选，职位符合城市条件且分数达到阈值即可进入发送队列。AI 的“适合/不确定”标记和疑点仅供参考；实际发送仍需授权、窗口和输入框可用，并遵守去重、间隔和额度。</p>
       <details><summary>AI 提示词</summary><p class="muted">评分标准：${C.SCORING.map(x => x.label + ' ' + x.max + '分').join('；')}。AI 给各项分数，代码加总。“优先/加分项”仅影响最后10分，不重复扣分；岗位没有加分条款时此项按10分中性计入。</p><label>筛选要求</label><textarea name="screeningPrompt"></textarea><label>招呼语要求</label><textarea name="greetingPrompt"></textarea><label><input type="checkbox" name="includePluginIntro"> 首条招呼附带插件介绍和 GitHub 链接</label></details>
       <details><summary>页面诊断与高级适配</summary><p class="muted">用于排查页面元素未匹配；正常使用无需修改。只读诊断使用当前表单，不调用AI或发送消息；默认模板需保存后生效。高级适配仅调整读取位置，不恢复已移除的自动回复、附件发送或聊天目标比对。</p><button type="button" id="diagnostic">只读诊断当前页面</button><button type="button" id="defaultProfile">载入默认适配模板</button><pre id="diagnosticOutput"></pre><label>页面适配 JSON（仅 CSS 选择器和流程验证标记）</label><textarea name="profile" rows="8" spellcheck="false"></textarea></details>
       <label><input type="checkbox" name="debugMode"> 调试模式：显示一键页面诊断工具</label><p class="muted">保存后在左下角显示“获取聊天页面信息”，可复制或下载脱敏结构报告。建议先停止任务，再手动打开目标会话采集；调试开关不改变自动发送权限，也不跳过历史去重或发送回执检查。</p>
@@ -1124,17 +1136,30 @@
       select.disabled = select.options.length === 1;
       q('deepseekHint').hidden = provider !== 'deepseek';
     }
+    function updateSalaryField() {
+      const campus = form.elements.employmentMode.value === 'campus';
+      const salary = form.elements.minDailySalary;
+      if (campus && !salary.validity.valid) salary.value = config().minDailySalary;
+      salary.disabled = campus;
+      q('salaryHint').textContent = campus
+        ? '校招模式不限制最低日薪。切回实习或全职后恢复原金额。'
+        : '日薪下限低于设定值时跳过分析和沟通。日薪不明或仅标注月薪时继续处理。';
+    }
+    for (const option of form.elements.employmentMode) option.onchange = updateSalaryField;
     function load(c) {
       c = C.fixedConfig(c);
       loadModels(c.provider);
       for (const el of form.elements) if (el.name && el.name in c) {
-        if (el.type === 'checkbox') el.checked = !!c[el.name];
+        if (el.type === 'radio') el.checked = el.value === c[el.name];
+        else if (el.type === 'checkbox') el.checked = !!c[el.name];
         else el.value = el.name === 'profile' ? JSON.stringify(c.profile, null, 2) : c[el.name];
       }
+      updateSalaryField();
     }
     function read() {
       const c = C.defaults();
       for (const el of form.elements) if (el.name && el.name in c) {
+        if (el.type === 'radio' && !el.checked) continue;
         c[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value;
       }
       try { c.profile = JSON.parse(c.profile || '{}'); } catch { throw new Error('页面适配 JSON 无效'); }
@@ -1319,7 +1344,7 @@
     const waiting = activeRequest ? `\n${activeRequest.purpose}请求中：已等待${Math.max(0, Math.floor((Date.now() - activeRequest.startedAt) / 1000))}秒 / 上限${activeRequest.timeoutSeconds}秒，正文约${activeRequest.inputChars}字符` : '';
     const stats = C.runtimeStats(s), taskLabel = { running: '运行中', paused: '已暂停', stopped: '已停止' };
     const cleanup = s.maintenance ? `\n上次自动清理：${fmt(s.maintenance.at)}，移除${s.maintenance.removed}项过期标记、精简${s.maintenance.compacted}条旧发送正文` : '';
-    q('status').textContent = `${execution} · ${c.autoSend ? '自动发送模式' : '试运行，不发送'}\n求职类型：${c.internshipOnly ? '实习' : '全职'}\n任务：${taskLabel[t?.status] || '未启动'} · 首聊预约 ${t?.contacts || 0}/${c.maxContacts}（含待核实）\n累计：已评分${stats.analyzed} · 待发送${stats.eligible} · 确认发送${stats.sent} · 发送待核实${stats.uncertain} · 临时重试${stats.retrying} · 待人工${stats.manual}\n下次刷新/扫描：${t?.exhausted ? '已遍历，等待刷新：' + fmt(t?.nextScanAt) : fmt(t?.nextScanAt)}\n停止：${fmt(t?.endAt)}\n${currentActivity()}\n最近情况：${logMessage || s.logs[0]?.message || '暂无记录'}${waiting}${cleanup}`;
+    q('status').textContent = `${execution} · ${c.autoSend ? '自动发送模式' : '试运行，不发送'}\n求职类型：${C.EMPLOYMENT_LABELS[c.employmentMode]}${c.employmentMode === 'campus' ? ' · 不限日薪' : ''}\n任务：${taskLabel[t?.status] || '未启动'} · 首聊预约 ${t?.contacts || 0}/${c.maxContacts}（含待核实）\n累计：已评分${stats.analyzed} · 待发送${stats.eligible} · 确认发送${stats.sent} · 发送待核实${stats.uncertain} · 临时重试${stats.retrying} · 待人工${stats.manual}\n下次刷新/扫描：${t?.exhausted ? '已遍历，等待刷新：' + fmt(t?.nextScanAt) : fmt(t?.nextScanAt)}\n停止：${fmt(t?.endAt)}\n${currentActivity()}\n最近情况：${logMessage || s.logs[0]?.message || '暂无记录'}${waiting}${cleanup}`;
     q('manualQueue').textContent = manualRequests().filter(x => ['queued', 'processing'].includes(x.status)).map(x =>
       (x.status === 'processing' && t?.status === 'running' && x.taskId === t.id ? '处理中：' : '等待：') + x.job.url).join('\n') || '暂无等待链接';
     q('manualQueue').style.whiteSpace = 'pre-wrap';

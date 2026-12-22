@@ -29,6 +29,22 @@ test('minimum daily salary blocks analysis and both outbound action types, but e
   assert.throws(() => C.validateConfig({ ...C.defaults(), minDailySalary: -1 }));
 });
 
+test('campus skips only the salary floor and keeps it for the next non-campus search', () => {
+  const c = C.fixedConfig({ employmentMode: 'campus', minDailySalary: 200, autoSend: true, verifiedEmptyContact: true });
+  const job = { salary: '150-300元/天', city: '北京' };
+  const s = C.emptyState(); s.task = C.createTask(c, Date.now());
+  assert.equal(C.hardFilter(job, c).status, 'pass');
+  assert.equal(C.hardFilter({ ...job, city: '上海' }, c).status, 'rejected');
+  assert.equal(C.hardFilter({ ...job, city: '' }, c).status, 'review');
+  for (const [kind, status] of [['contact', 'eligible'], ['openOnly', 'rejected']]) {
+    const entry = { key: 'test', job, status };
+    assert.equal(C.canSend(s, c, Date.now(), kind, entry), true);
+    assert.equal(C.canSend(s, { ...c, autoSend: false }, Date.now(), kind, entry), false);
+  }
+  for (const employmentMode of ['internship', 'fulltime'])
+    assert.equal(C.hardFilter(job, { ...c, employmentMode }).status, 'salaryRejected');
+});
+
 test('manual job links require a BOSS detail URL and retain query parameters', () => {
   assert.deepEqual(C.jobLink(' https://www.zhipin.com/job_detail/job-1.html?securityId=test#old '),
     { jobId: 'job-1', url: 'https://www.zhipin.com/job_detail/job-1.html?securityId=test' });
@@ -52,6 +68,41 @@ test('employment URL replaces duplicate types and preserves other search conditi
   assert.equal(internship.searchParams.get('query'), 'Python'); assert.equal(internship.hash, '#example');
   assert.equal(new URL(C.employmentUrl(url, { internshipOnly: false })).searchParams.get('jobType'), '1901');
   assert.throws(() => C.employmentUrl('https://other.example/web/geek/jobs', C.defaults()));
+});
+test('legacy employment choices migrate and campus settings survive export and import', () => {
+  assert.equal(C.fixedConfig({ internshipOnly: false }).employmentMode, 'fulltime');
+  assert.equal(C.fixedConfig({ internshipOnly: true }).employmentMode, 'internship');
+  assert.throws(() => C.validateConfig(C.fixedConfig({ internshipOnly: 'false' })));
+  for (const employmentMode of ['invalid', null, ['campus'], '__proto__'])
+    assert.throws(() => C.validateConfig(C.fixedConfig({ employmentMode })));
+  const saved = C.publicConfig({ internshipOnly: true, employmentMode: 'campus', minDailySalary: 200, apiKey: 'secret' });
+  assert.equal(Object.hasOwn(saved, 'internshipOnly'), false);
+  assert.equal(Object.hasOwn(saved, 'apiKey'), false);
+  const imported = C.validateConfig(C.fixedConfig(saved));
+  assert.equal(imported.employmentMode, 'campus');
+  assert.equal(imported.minDailySalary, 200);
+});
+test('campus uses a single full-time and graduate filter on any city and preserves other URL fields', () => {
+  const c = C.fixedConfig({ employmentMode: 'campus' });
+  const base = 'https://www.zhipin.com/web/geek/jobs?city=101010100';
+  assert.equal(C.employmentUrl(base, c), base + '&jobType=1901&experience=102');
+  const url = 'https://www.zhipin.com/web/geek/jobs?city=101020100&query=Java%20AI&experience=103&experience=102&jobType=1902&jobType=1901#jobs';
+  const campus = new URL(C.employmentUrl(url, c));
+  assert.deepEqual(campus.searchParams.getAll('jobType'), ['1901']);
+  assert.deepEqual(campus.searchParams.getAll('experience'), ['102']);
+  assert.equal(campus.searchParams.get('city'), '101020100');
+  assert.equal(campus.searchParams.get('query'), 'Java AI');
+  assert.equal(campus.hash, '#jobs');
+  const valid = base + '&query=Java%20AI&experience=102&jobType=1901';
+  assert.equal(C.employmentUrl(valid, c), valid);
+});
+test('leaving campus removes 102 and retains unrelated experience selections', () => {
+  const url = 'https://www.zhipin.com/web/geek/jobs?jobType=1901&experience=102&experience=104';
+  for (const [employmentMode, type] of [['internship', '1902'], ['fulltime', '1901']]) {
+    const target = new URL(C.employmentUrl(url, { employmentMode }));
+    assert.deepEqual(target.searchParams.getAll('jobType'), [type]);
+    assert.deepEqual(target.searchParams.getAll('experience'), ['104']);
+  }
 });
 test('historical compaction preserves dedup keys, pending payloads and uncertain payloads', () => {
   const s = C.emptyState(), old = 1;
@@ -79,7 +130,7 @@ test('internship offers, daily pay and non-exclusion negations remain eligible',
     assert.equal(C.hardFilter({ city: '北京', description }, C.defaults()).status, 'pass', description);
   }
   assert.equal(C.hardFilter({ city: '北京', title: '开发', salary: '200元/天' }, C.defaults()).status, 'pass');
-  assert.equal(C.hardFilter({ city: '北京', description: '不招实习生' }, { ...C.defaults(), internshipOnly: false }).status, 'pass');
+  assert.equal(C.hardFilter({ city: '北京', description: '不招实习生' }, { ...C.defaults(), employmentMode: 'fulltime' }).status, 'pass');
 });
 const now = Date.parse('2026-10-14T02:00:00Z');
 test('old manually entered category names are discarded during config normalization', () => {
@@ -106,7 +157,7 @@ const setup = () => {
 };
 test('defaults implement Beijing internships and independent refresh/send clocks', () => {
   const c = C.defaults();
-  assert.equal(c.internshipOnly, true); assert.equal(c.requiredCity, '北京');
+  assert.equal(c.employmentMode, 'internship'); assert.equal(c.requiredCity, '北京');
   assert.equal(c.autoSend, false); assert.equal(c.sendIntervalSeconds, 180);
   assert.equal(C.randomDelay(c, () => 0), 10000);
   assert.equal(C.randomDelay(c, () => 0.999999), 60000);

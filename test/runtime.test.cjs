@@ -8,6 +8,7 @@ function runtime(overrides = {}, shared = null, clockOffset = 0) {
   let now = Date.parse('2026-10-14T02:00:00Z') + clockOffset;
   const store = shared || new Map(), location = { href: 'https://www.zhipin.com/web/geek/jobs?jobType=1902', pathname: '/web/geek/jobs', hash: '', reload() {} };
   const c = { ...C.defaults(), apiKey: 'fake-test-key', resume: '熟悉 JavaScript，开发过前端项目。', ...overrides };
+  if (Object.hasOwn(overrides, 'internshipOnly') && !Object.hasOwn(overrides, 'employmentMode')) delete c.employmentMode;
   store.set('bossai.v1.config', c);
   class Clock extends Date { static now() { return now; } }
   class Adapter { health() {} }
@@ -167,6 +168,53 @@ test('work type changes navigate before any job or send action and preserve the 
   await r.api.pump(); assert.equal(new URL(target).searchParams.get('jobType'), '1901');
   assert.equal(r.state().task.id, id); assert.equal(r.state().task.contacts, 0);
   assert.ok(r.state().task.employmentSync);
+});
+
+test('campus startup adds the full-time filter to an experience-only search before scanning', async () => {
+  const r = runtime({ employmentMode: 'campus' });
+  r.location.href = 'https://www.zhipin.com/web/geek/jobs?city=101010100&experience=102';
+  const targets = [];
+  r.location.assign = url => targets.push(new URL(url));
+  r.api.start(); await r.api.pump();
+  assert.equal(targets.length, 1);
+  assert.deepEqual(targets[0].searchParams.getAll('jobType'), ['1901']);
+  assert.deepEqual(targets[0].searchParams.getAll('experience'), ['102']);
+  assert.equal(targets[0].searchParams.get('city'), '101010100');
+  assert.equal(r.state().task.employmentMode, '校招');
+});
+
+test('campus restores experience lost on category change once and resumes the same task', async () => {
+  const r = runtime({ employmentMode: 'campus' });
+  r.location.href = 'https://www.zhipin.com/web/geek/jobs?experience=102&jobType=1901';
+  const targets = [];
+  r.location.assign = url => { targets.push(url); r.location.href = url; };
+  r.api.start(); const task = r.state().task;
+  task.exhausted = true; task.contacts = 7; task.visited.push('old');
+  const proto = r.context.BossAdapter.Adapter.prototype;
+  proto.planCategory = () => ({ label: 'Python', before: 'old' });
+  proto.clickCategory = () => { r.location.href = 'https://www.zhipin.com/web/geek/jobs?query=Python&jobType=1901'; };
+  proto.categoryChanged = () => true;
+  await r.api.pump(); assert.equal(targets.length, 0);
+  r.advance(2000); await r.api.pump(); assert.equal(targets.length, 1);
+  const params = new URL(targets[0]).searchParams;
+  assert.equal(params.get('query'), 'Python');
+  assert.equal(params.get('experience'), '102');
+  assert.equal(params.get('jobType'), '1901');
+  await r.api.pump();
+  assert.equal(targets.length, 1);
+  const resumed = r.state().task;
+  assert.equal(resumed.currentCategory, 'Python'); assert.equal(resumed.status, 'running');
+  assert.equal(resumed.id, task.id); assert.equal(resumed.contacts, 7); assert.ok(resumed.visited.includes('old'));
+});
+
+test('leaving campus clears stale experience even when full-time jobType already matches', async () => {
+  const r = runtime({ employmentMode: 'fulltime' });
+  r.location.href = 'https://www.zhipin.com/web/geek/jobs?jobType=1901&experience=102';
+  let target;
+  r.location.assign = url => { target = new URL(url); };
+  r.api.start(); await r.api.pump();
+  assert.ok(target); assert.equal(target.searchParams.has('experience'), false);
+  assert.equal(target.searchParams.get('jobType'), '1901');
 });
 
 test('read-only temporary errors retry twice then hand off only that job', async () => {
@@ -1146,6 +1194,29 @@ test('clearing waiting links preserves the active request and removes stopped pr
   r.api.clearQueuedJobs(); assert.equal(r.api.manualRequests().length, 1);
   r.api.stop('停止', true); r.api.clearQueuedJobs();
   assert.equal(r.api.manualRequests().length, 0);
+});
+
+for (const manual of [false, true]) test(`campus scores a low-paid ${manual ? 'manual link' : 'search result'} with its actual source`, async () => {
+  const r = runtime({ employmentMode: 'campus', minDailySalary: 200 });
+  r.location.href = 'https://www.zhipin.com/web/geek/jobs?jobType=1901&experience=102';
+  r.api.start();
+  const url = 'https://www.zhipin.com/job_detail/low-pay.html';
+  if (manual) r.api.enqueueJob(url);
+  else r.context.BossAdapter.Adapter.prototype.cards = () => [{ jobId: 'low-pay', url }];
+  workerStub(r, cmd => ({ ok: true, data: { ...cmd.args.job, recruiterId: 'boss', city: '北京',
+    title: '开发工程师', salary: '150-300元/天', description: '前端开发' } }));
+  let messages;
+  r.context.GM_xmlhttpRequest = args => {
+    messages = JSON.parse(args.data).messages;
+    respondAI(args, modelResult()); return { abort() {} };
+  };
+  await r.api.pump();
+  assert.equal(Object.values(r.state().entries)[0]?.status, 'eligible');
+  assert.equal(messages[0].content.includes('未经过搜索页'), manual);
+  assert.match(messages[0].content, /校招/);
+  const source = JSON.parse(messages[1].content).job.searchEmploymentType;
+  assert.match(source, /校招/);
+  assert.equal(source.includes('用户指定链接'), manual);
 });
 
 test('low daily salary skips AI and all communication including rejected-job opening', async () => {

@@ -8,6 +8,7 @@ async function run(options = {}) {
   const store = new Map(), now = Date.now(), callbacks = [], events = [];
   const job = { salary: options.salary || '', jobId: 'j', recruiterId: 'r', url: 'https://www.zhipin.com/job_detail/j.html', employmentType: '实习', city: '北京', contactTargetJobId: 'j', alreadyContacted: !!options.alreadyContacted };
   const c = { ...C.defaults(), minDailySalary: options.minDailySalary || 0, autoSend: true, verifiedEmptyContact: !!options.verifiedEmptyContact, verifyChatWindow: options.verifyChatWindow !== false, resumeName: '测试简历.pdf', profile: { verifiedContact: true, firstContactOpensEmptyChat: true, verifiedReply: true, verifiedResume: true } };
+  if (options.employmentMode) c.employmentMode = options.employmentMode;
   const s = C.emptyState(); s.task = C.createTask(c, now); s.task.leaseToken = 'leader';
   const cmd = { id: 'cmd', workerId: 'worker', taskId: s.task.id, sendId: 'send', owner: 'leader', createdAt: now,
     sendDelay: options.sendDelay || 0, type: options.type || 'contact', phase: options.phase || 'chat', savedDetailUrl: options.savedDetailUrl || '', args: { job, text: '您好，我有相关项目经验', historyTail: 'in1', inboundId: 'in1', resumeName: c.resumeName } };
@@ -359,4 +360,20 @@ test('a below-minimum daily salary blocks the worker before any fill or click', 
   assert.equal(r.events.includes('fill'), false);
   assert.equal(r.events.includes('contact'), false);
   assert.equal(r.events.includes('send'), false);
+});
+
+test('campus mode allows a first greeting below the daily salary minimum after detail recheck', async () => {
+  const { result, events } = await run({ employmentMode: 'campus', salary: '150-300元/天', minDailySalary: 200,
+    phase: 'new', extraTicks: 1, locationHref: 'https://www.zhipin.com/job_detail/j.html' });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.data.confirmed, true);
+  assert.deepEqual(events.filter(e => ['contact', 'fill', 'send'].includes(e)), ['contact', 'fill', 'send']);
+});
+
+test('campus mode allows open-only below the daily salary minimum without sending', async () => {
+  const { result, events } = await run({ employmentMode: 'campus', salary: '150-300元/天', minDailySalary: 200,
+    type: 'openOnly', phase: 'detail', verifiedEmptyContact: true, locationHref: 'https://www.zhipin.com/job_detail/j.html' });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.data.opened, true);
+  assert.deepEqual(events.filter(e => ['contact', 'fill', 'send'].includes(e)), ['contact']);
 });

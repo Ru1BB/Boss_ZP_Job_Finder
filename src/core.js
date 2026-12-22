@@ -15,6 +15,7 @@
     [PROVIDERS.deepseek.model]: 'Flash',
     'deepseek-v4-pro': 'Pro'
   });
+  const EMPLOYMENT_LABELS = Object.freeze({ internship: '实习', fulltime: '全职', campus: '校招' });
   const SCORING = Object.freeze([
     { key: 'skills', label: '核心技能与工作内容', max: 30 },
     { key: 'experience', label: '项目经历与可迁移能力', max: 20 },
@@ -24,7 +25,7 @@
   ].map(Object.freeze));
   const scoringPrompt = '采用固定100分制，按以下分项给分：' + SCORING.map(x => `${x.key}（${x.label}）0到${x.max}分`).join('；') + '。' +
     '先将岗位条款分为核心职责、明确必需条件、非必需加分条件。“加分项”“有下列经历者优先”“优先考虑”“有则更佳”“nice to have”“plus”等非必需条款只影响bonus，合计最多10分；缺少它们不得在skills、experience、requirements或preferences重复扣分，不得因此认定不适合。若同一技能在另一条款明确列为必须，则按必需条件评估，但同一缺口仍不得重复扣分。' +
-    'skills评价完成核心工作的技能基础，experience评价相关项目、成果及可迁移能力，requirements评价明确必需的专业、学历、年级、实习时长等，preferences评价用户提供的岗位方向等偏好。城市及实习/全职类型由脚本和BOSS搜索筛选决定，不参与评分，不根据日薪或正文重新推断工作类型。' +
+    'skills评价完成核心工作的技能基础，experience评价相关项目、成果及可迁移能力，requirements评价明确必需的专业、学历、年级、实习时长等，preferences评价用户提供的岗位方向等偏好。城市和搜索页已筛选的求职类型不参与评分，不根据日薪或正文重新推断搜索类型。' +
     '各分项按匹配程度给分：充分匹配可得该项满分的90%到100%，大部分匹配75%到89%，部分匹配50%到74%，明显不匹配0%到49%。没有证据时不能当作已经掌握；未提及与明确不满足应区别说明，可迁移经历可以获得部分分数。信息缺失写入doubts，不在其他分项再次扣同一缺口。' +
     'hasBonusRequirements表示岗位是否列有非必需加分条件。有加分条件但简历没有相应证据时bonus可以为0；没有任何加分条款时hasBonusRequirements=false，bonus按10分中性计入，避免因岗位没有写加分项而降低总分。' +
     'reason说明各分项得分依据及主要扣分原因，区分必需条件与加分条件。总分由脚本加总，不自行另设权重、惩罚或一票否决。用户补充筛选要求可以说明偏好，但不改变本评分权重。';
@@ -38,7 +39,7 @@
     scheduleEnabled: false, startTime: '', stopTime: '', autoSend: false, includePluginIntro: true,
     openRejected: true, verifiedEmptyContact: false,
     switchCategoryOnExhausted: true, debugMode: false,
-    internshipOnly: true, requiredCity: '北京', profile: {}
+    employmentMode: 'internship', requiredCity: '北京', profile: {}
   });
   const fail = message => { throw new Error(message); };
   // Legacy marker: remove it from queued text and recognize old history; never append it.
@@ -82,10 +83,17 @@
       'resumeSend', 'resumeReceipt', 'conversation', 'conversationRecruiterAttr', 'conversationJobAttr', 'conversationName', 'conversationCompany']) delete clean[key];
     return clean;
   }
+  function employmentMode(raw) {
+    if (Object.hasOwn(raw, 'employmentMode')) return raw.employmentMode;
+    if (Object.hasOwn(raw, 'internshipOnly') && typeof raw.internshipOnly !== 'boolean') fail('配置 internshipOnly 必须是开关值');
+    return raw.internshipOnly === false ? 'fulltime' : 'internship';
+  }
   function fixedConfig(raw = {}) {
     const provider = raw.provider ?? 'qwen';
     if (!Object.hasOwn(PROVIDERS, provider)) fail('不支持的供应商');
     const preset = PROVIDERS[provider], c = { ...defaults(), ...raw, ...preset, provider };
+    c.employmentMode = employmentMode(raw);
+    delete c.internshipOnly;
     if (provider === 'deepseek' && typeof raw.model === 'string' && Object.hasOwn(DEEPSEEK_MODELS, raw.model)) {
       c.model = raw.model;
     }
@@ -102,7 +110,8 @@
     for (const key of ['baseUrl', 'model', 'apiKey', 'resume', 'preferences', 'screeningPrompt', 'greetingPrompt', 'requiredCity']) {
       if (typeof c[key] !== 'string') fail(`配置 ${key} 必须是文字`);
     }
-    for (const key of ['autoSend', 'includePluginIntro', 'scheduleEnabled', 'internshipOnly', 'openRejected', 'verifiedEmptyContact', 'switchCategoryOnExhausted', 'debugMode']) if (typeof c[key] !== 'boolean') fail(`配置 ${key} 必须是开关值`);
+    if (typeof c.employmentMode !== 'string' || !Object.hasOwn(EMPLOYMENT_LABELS, c.employmentMode)) fail('请选择实习、全职或校招');
+    for (const key of ['autoSend', 'includePluginIntro', 'scheduleEnabled', 'openRejected', 'verifiedEmptyContact', 'switchCategoryOnExhausted', 'debugMode']) if (typeof c[key] !== 'boolean') fail(`配置 ${key} 必须是开关值`);
     for (const [key, min, max] of [['threshold', 0, 100], ['minDailySalary', 0, 1000000], ['maxContacts', 1, 500],
       ['beforeOpenSeconds', 0, 3600], ['beforeSendSeconds', 0, 3600], ['nextJobSeconds', 0, 3600],
       ['sendIntervalSeconds', 1, 86400], ['refreshMinSeconds', 1, 3600],
@@ -275,6 +284,7 @@
     return Number.isFinite(low) && Number.isFinite(high) && high >= low ? low : null;
   }
   function salaryBlocked(job, c) {
+    if (c.employmentMode === 'campus') return false;
     const minimum = dailySalaryMinimum(job?.salary);
     return c.minDailySalary > 0 && minimum !== null && minimum < c.minDailySalary;
   }
@@ -288,7 +298,12 @@
   function employmentUrl(url, c) {
     const u = new URL(url);
     if (u.origin !== 'https://www.zhipin.com' || u.pathname !== '/web/geek/jobs' || u.username || u.password) fail('工作类型只能在BOSS职位搜索页设置');
-    u.searchParams.set('jobType', c.internshipOnly ? '1902' : '1901');
+    const mode = employmentMode(c), params = new URLSearchParams(u.search);
+    params.set('jobType', mode === 'internship' ? '1902' : '1901');
+    if (mode === 'campus') params.set('experience', '102');
+    else params.delete('experience', '102');
+    // Leave identical filters alone, even if the page encodes spaces as %20.
+    if (params.toString() !== u.searchParams.toString()) u.search = params.toString();
     return u.href;
   }
   function reserve(s, c, now, kind, entry, payload) {
@@ -325,6 +340,6 @@
     }
     return compacted;
   }
-  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, DEEPSEEK_MODELS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
+  return { AI_NOTICE, PROJECT_INTRO, PROJECT_URL, aiMessage, anonymousMessage, greetingMessage, sanitizeProfile, receiptMatches, PROVIDERS, DEEPSEEK_MODELS, EMPLOYMENT_LABELS, SCORING, scoringPrompt, scoredAnalysis, hasVisibleScore, firstContactStatus, fixedConfig, defaults, validateConfig, endpoint, networkFailure, httpFailure, schedule, randomDelay, actionDelay, parseJSON, analysis, pair,
     sensitive, decide, allowed, createTask, canSend, emptyState, clearActivity, hardFilter, reserve, publicConfig, leaseWinner, temporaryFailure, runtimeStats, compactHistory, employmentUrl, jobLink, dailySalaryMinimum, salaryBlocked };
 });
