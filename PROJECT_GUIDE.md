@@ -1,6 +1,6 @@
 # 项目结构与控件说明
 
-当前版本 **0.2.18**。完整使用方式、默认值和验证边界见 [README.md](README.md)。当前功能为职位筛选、AI评分、首次招呼、定时及持续遍历。自动回复、私信巡检、附件发送、聊天目标比对和招聘者列表点选均已移除。
+当前版本 **0.2.19**。完整使用方式、默认值和验证边界见 [README.md](README.md)。当前功能为职位筛选、AI评分、首次招呼、定时及持续遍历。自动回复、私信巡检、附件发送、聊天目标比对和招聘者列表点选均已移除。
 
 ## 项目结构
 
@@ -9,6 +9,7 @@
 | `src/core.js` | 当前配置与旧配置清理、评分、去重、时间窗口、动作间隔、首聊预约与回执正文比较 |
 | `src/adapter.js` | BOSS DOM读取、招聘者去重信息、聊天可用性、消息与输入框、只读诊断 |
 | `src/app.js` | 悬浮面板、AI请求、任务调度、多标签租约、工作页与旧任务恢复 |
+| `src/resume-loader.js` | 按需加载简历解析器，管理本地 PDF 解析线程和备用路径 |
 | `src/resume-reader.entry.js` | PDF/DOCX/TXT/MD本地文字提取 |
 | `scripts/build.cjs` | 将源码及解析依赖打包为单脚本，同时生成更新元数据 |
 | `scripts/demo.cjs`、`demo/` | 本机虚构数据演示，不连接BOSS或AI |
@@ -141,3 +142,5 @@ npm run check
 0.2.17 新增 DeepSeek Pro。Flash 和 Pro 共用原有 Key，旧配置继续使用 Flash。
 
 0.2.18 用 `employmentMode` 保存实习、全职和校招三种模式。旧版 `internshipOnly` 为 true 时迁移到实习，为 false 时迁移到全职。搜索地址生成和运行时检查共用 `employmentUrl`，校招时由 `salaryBlocked` 统一放行日薪检查，保留其他筛选和沟通规则。
+
+0.2.19 按需加载 PDF.js 兼容版。导入 PDF 时从脚本内置代码创建本地 Worker，避免页面修改内置对象干扰解析。若浏览器阻止 Worker 启动，改在当前页面本地解析。文件校验失败时保留表单原文，不请求 AI。

@@ -1,17 +1,23 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const path = require('node:path');
+const fs = require('node:fs');
+const { resolveObjectURL } = require('node:buffer');
 const { zipSync, strToU8 } = require('fflate');
 const { DOMParser } = require('@xmldom/xmldom');
-const bundle = require('esbuild').buildSync({ entryPoints: [path.resolve('src/resume-reader.entry.js')],
-  bundle: true, write: false, format: 'iife', globalName: 'Reader', platform: 'browser' }).outputFiles[0].text;
-function reader() {
-  const context = { console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout,
-    TextDecoder, TextEncoder, Uint8Array, Uint16Array, Uint32Array, ArrayBuffer, Float32Array, Float64Array,
-    structuredClone, URL, Blob, DOMParser, ReadableStream, TransformStream, AbortController, AbortSignal,
+// Exercise the lazy, minified reader that is installed in Tampermonkey, without starting the app.
+const script = fs.readFileSync(require.resolve('../dist/boss-ai.user.js'), 'utf8');
+const bundle = script.slice(0, script.indexOf('/* Shared pure logic')) + '\n})();';
+function browserContext() {
+  return { console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, TextDecoder, TextEncoder,
+    structuredClone, URL, Blob, DOMException, Response, DOMParser, ReadableStream, TransformStream, AbortController, AbortSignal,
     DOMMatrix: class {}, navigator: { userAgent: 'Chrome test', platform: 'Windows' } };
-  vm.runInNewContext(bundle, context); return context.Reader;
+}
+function reader(setup = '', overrides = {}) {
+  const context = { ...browserContext(), ...overrides };
+  vm.runInNewContext(setup, context);
+  vm.runInNewContext(bundle, context);
+  return context.BossResumeReader;
 }
 function file(name, data) {
   const bytes = typeof data === 'string' ? strToU8(data) : data;
@@ -44,4 +50,49 @@ test('DOCX extracts only document paragraphs without rendering markup', async ()
 test('bundled PDF parser extracts text with no network, worker URL or eval', async () => {
   const r = reader(); const result = await r.extract(file('resume.pdf', pdfFixture()));
   assert.ok(result.includes('Python development project'));
+});
+test('PDF import works without newer built-ins when the page blocks workers', async () => {
+  const r = reader(`
+    delete Uint8Array.prototype.toHex;
+    delete Map.prototype.getOrInsertComputed;
+    delete Math.sumPrecise;
+    delete Promise.try;
+    delete Promise.withResolvers;
+  `, {
+    Worker: class { constructor() { throw new DOMException('Blocked', 'SecurityError'); } }
+  });
+  assert.match(await r.extract(file('resume.pdf', pdfFixture())), /Python development project/);
+});
+test('PDF import runs the bundled parser outside modified page prototypes', async () => {
+  // Run the actual blob in a second realm with no network access.
+  class LocalWorker {
+    constructor(url) { this.source = resolveObjectURL(url).text(); }
+    async postMessage(data) {
+      const scope = browserContext();
+      scope.self = scope;
+      // Messages received in the page also inherit the page's Object.prototype.
+      const page = vm.createContext({});
+      vm.runInContext('Object.prototype.error = "unrelated";', page);
+      scope.postMessage = message => {
+        page.json = JSON.stringify(message);
+        this.onmessage({ data: vm.runInContext('JSON.parse(json)', page) });
+      };
+      try {
+        vm.runInNewContext(await this.source, scope);
+        await scope.onmessage({ data });
+      } catch (error) { this.onerror({ error }); }
+    }
+    terminate() {}
+  }
+  const r = reader('Array.prototype.extra = true;', { Worker: LocalWorker });
+  const updates = [];
+  assert.match(await r.extract(file('resume.pdf', pdfFixture()), m => updates.push(m)), /Python development project/);
+  assert.ok(updates.some(m => m.includes('1/1')));
+});
+test('PDF errors distinguish an invalid file and an incompatible page without leaking details', async () => {
+  const r = reader();
+  await assert.rejects(r.extract(file('bad.pdf', 'not a pdf')), /损坏|无效/);
+  const modified = reader('Array.prototype.privateData = true;');
+  await assert.rejects(modified.extract(file('resume.pdf', pdfFixture())), error =>
+    /浏览器|页面/.test(error.message) && !error.message.includes('privateData'));
 });
