@@ -291,6 +291,57 @@ test('AI resume organization is grounded in extracted text and does not save con
   const output = await r.api.generateResume(r.c, source);
   assert.ok(output.includes('Python数据分析')); assert.equal(r.store.get('bossai.v1.config').resume, r.c.resume);
 });
+test('resume import accepts PDF spacing, wrapped lines and equivalent punctuation in one attempt', async () => {
+  const r = runtime(); quickRetryTimers(r); let calls = 0;
+  const original = '项目经历：负责开 发\u200b后 端服\n务，使用 FastAPI、Flask （Python）实\u00a0现接口。';
+  const fact = '负责开发后端服务,使用 FastAPI、Flask (Python) 实现接口。';
+  r.context.GM_xmlhttpRequest = args => {
+    calls++;
+    respondAI(args, { sections: [{ title: '项目经历', facts: [fact] }] });
+    return { abort() {} };
+  };
+  assert.equal(await r.api.generateResume(r.c, original), '【项目经历】\n' + fact);
+  assert.equal(calls, 1);
+});
+test('resume import keeps only supported facts and reports skipped items without repeating the request', async () => {
+  const r = runtime(); quickRetryTimers(r); let calls = 0, skipped = 0;
+  const good = '独立开发数据处理工具，负责接口测试和文档维护。';
+  const source = good + '\n未参与模型训练。性能提升30%。实习1.5年。使用C++。联系 test @ example . org。手机138 0000 1234。';
+  const bad = ['参与模型训练', '0%', '实习15年', '使用C#', '带领团队完成上线', '联系 test @ example . org', '手机138 0000 1234', null];
+  r.context.GM_xmlhttpRequest = args => {
+    calls++;
+    respondAI(args, { sections: [{ title: '项目经验', facts: [good, ...bad] }, { title: '技能', facts: ['精通Rust'] }] });
+    return { abort() {} };
+  };
+  const output = await r.api.generateResume(r.c, source, count => { skipped = count; });
+  assert.equal(output, '【项目经历】\n' + good);
+  assert.equal(skipped, bad.length + 1);
+  assert.equal(calls, 1);
+  assert.equal(r.store.get('bossai.v1.config').resume, r.c.resume);
+});
+test('resume import distinguishes separate skill names from truncated words and negated claims', async () => {
+  const r = runtime(); quickRetryTimers(r);
+  const source = '熟悉 JavaScript、TypeScript，使用 C++。没有参与过后端开发，未实际参与模型训练。\n使用 Python FastAPI 开发接口，并负责日常维护。';
+  r.context.GM_xmlhttpRequest = args => {
+    respondAI(args, { sections: [{ title: '技术技能', facts: [
+      '熟悉 Java', 'Script', '使用 C+', '有参与过后端开发', '参与模型训练',
+      '使用 Python', 'FastAPI开发接口，并负责日常维护。'
+    ] }] });
+    return { abort() {} };
+  };
+  assert.equal(await r.api.generateResume(r.c, source), '【技术技能】\n使用 Python\nFastAPI开发接口，并负责日常维护。');
+});
+test('resume import rejects changed numbers, stitched claims and empty fragments even after normalization', async () => {
+  const r = runtime(); quickRetryTimers(r);
+  const source = '使用 Python 进行数据分析，未负责项目管理。月均处理 1.5 万条记录，服务 3 个团队。';
+  r.context.GM_xmlhttpRequest = args => {
+    respondAI(args, { sections: [{ title: '项目经历', facts: [
+      '使用Python负责项目管理', '负责项目管理。', '月均处理15万条记录', '服务30个团队', ' \u200b \u200b ', '。'.repeat(30)
+    ] }] });
+    return { abort() {} };
+  };
+  await assert.rejects(r.api.generateResume(r.c, source), /连续尝试3次.*未改动/);
+});
 test('invalid or fabricated AI resume facts are retried three times and rejected', async () => {
   const r = runtime(); quickRetryTimers(r); let calls = 0;
   r.context.GM_xmlhttpRequest = args => { calls++; respondAI(args, { sections: [{ title: '项目经历', facts: ['十年架构经验'] }] }); return { abort() {} }; };

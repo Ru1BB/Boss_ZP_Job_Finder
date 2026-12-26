@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.19';
+  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.20';
   const C = globalThis.BossCore, { Adapter, DEFAULT_PROFILE } = globalThis.BossAdapter;
   const prefix = 'bossai.v1.', owner = crypto.randomUUID();
   const get = (k, fallback = null) => GM_getValue(prefix + k, fallback);
@@ -312,27 +312,68 @@
     if (!result || result.ok !== true) throw new Error('接口已响应，但未按连接测试要求返回 ok:true；不能判定测试通过');
     return result;
   }
-  async function generateResume(c, extracted) {
-    if (typeof extracted !== "string" || extracted.trim().length < 20 || extracted.length > 60000) throw new Error("简历提取文字须为20到60000字");
-    return retryAI(() => generateResumeOnce(c, extracted), "简历整理");
+  // Compare formatting separately from the readable text that goes into the form.
+  function resumeKey(text, breaks) {
+    let removed = 0;
+    return text.normalize('NFKC').replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+      .replace(/\s+/g, (gap, i, value) => {
+        // Keep separate numbers distinct and remember where English words were separated.
+        const separator = /\d/.test(value[i - 1]) && /\d/.test(value[i + gap.length]) ? ' ' : '';
+        breaks?.add(i - removed);
+        removed += gap.length - separator.length;
+        return separator;
+      })
+      .replace(/、/g, ',').replace(/。/g, '.').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+      .replace(/[‐‑–—]/g, '-');
   }
-  async function generateResumeOnce(c, extracted) {
-    const text = String(extracted || '').trim();
-    if (text.length < 20 || text.length > 60000) throw new Error('简历提取文字须为20到60000字；扫描版PDF请先转换为文字版');
+  function hasResumeEvidence({ source, breaks }, fact) {
+    const key = resumeKey(fact).replace(/^[•●▪·]+/, '').replace(/[.,;]+$/, '');
+    if (key.length < 2 || !/[\p{L}\p{N}]/u.test(key)) return false;
+    if (/(?:1[3-9]\d{9}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|身份证|银行卡|联系电话|家庭住址)/i.test(key.replace(/[ -]/g, ''))) return false;
+    // A substring alone can drop a negation or part of a number, e.g. 未参与 → 参与, 30% → 0%.
+    for (let i = source.indexOf(key); i !== -1; i = source.indexOf(key, i + 1)) {
+      const end = i + key.length;
+      const before = source.slice(Math.max(0, i - 6), i);
+      const after = source.slice(end, end + 2);
+      if (/(?:未|不|无|没|没有|并非)(?:实际|直接|独立|亲自|正式|曾)?$/.test(before)) continue;
+      if (/^\d/.test(key) && /\d\.?$/.test(before)) continue;
+      if (/\d$/.test(key) && /^\.?\d/.test(after)) continue;
+      if (!breaks.has(i) && /[a-z]$/i.test(before) && /^[a-z]/i.test(key)) continue;
+      if (!breaks.has(end) && /[a-z+#]$/i.test(key) && /^[a-z+#]/i.test(after)) continue;
+      return true;
+    }
+    return false;
+  }
+  async function generateResume(c, extracted, reportSkipped = () => {}) {
+    if (typeof extracted !== 'string' || extracted.trim().length < 20 || extracted.length > 60000) throw new Error('简历提取文字须为20到60000字');
+    const text = extracted.trim(), breaks = new Set();
+    const evidence = { source: resumeKey(text, breaks), breaks };
+    const { output, skipped } = await retryAI(() => generateResumeOnce(c, text, evidence), '简历整理');
+    reportSkipped(skipped);
+    return output;
+  }
+  async function generateResumeOnce(c, text, evidence) {
     const result = C.parseJSON(await requestAI(c, systemBase +
-      '将简历原文整理成供岗位匹配使用的简历文字，保留教育背景、项目经历、本人职责、技术技能、成果及已有求职信息。不虚构、不推断毕业时间、熟练度、项目规模或指标；不将AI辅助开发扩写为模型训练。不保留电话、邮箱、身份证、住址等联系方式和无关隐私。严格只返回 {"sections":[{"title":"分段标题","facts":["逐字摘录的原文事实"]}]}。title仅可用基本信息、教育背景、项目经历、工作经历、实习经历、技术技能、技能、获奖经历、求职信息、其他经历。facts每条必须为原文中的连续逐字片段，只允许改变排列，不改写事实。',
+      '将简历原文整理成供岗位匹配使用的简历文字，保留教育背景、项目经历、本人职责、技术技能、成果及已有求职信息。不虚构、不推断毕业时间、熟练度、项目规模或指标。不将AI辅助开发扩写为模型训练。不保留电话、邮箱、身份证、住址等联系方式和无关隐私。严格只返回 {"sections":[{"title":"分段标题","facts":["摘录的原文事实"]}]}。title仅可用基本信息、教育背景、项目经历、工作经历、实习经历、技术技能、技能、获奖经历、求职信息、其他经历。每条事实摘录一段连续原文，可以清理多余空格和换行，统一全半角标点。保留原文用词、数字、单位和否定词，不改写，不拼接不同片段。',
       { resumeSource: text }, '简历整理'));
     if (!Array.isArray(result?.sections) || !result.sections.length || result.sections.length > 15) throw new Error('AI简历整理结构无效，原简历未改动');
+    const titles = ['基本信息', '教育背景', '项目经历', '工作经历', '实习经历', '技术技能', '技能', '获奖经历', '求职信息', '其他经历'];
+    const aliases = new Map([['项目经验', '项目经历'], ['工作经验', '工作经历'], ['实习经验', '实习经历'],
+      ['教育经历', '教育背景'], ['专业技能', '技术技能'], ['求职意向', '求职信息']]);
+    let skipped = 0;
     const lines = result.sections.map(section => {
-      if (!section || !['基本信息', '教育背景', '项目经历', '工作经历', '实习经历', '技术技能', '技能', '获奖经历', '求职信息', '其他经历'].includes(section.title) ||
-        !Array.isArray(section.facts) || !section.facts.length || section.facts.length > 60 ||
-        !section.facts.every(f => typeof f === 'string' && f.trim().length >= 2 && f.length <= 3000 && text.includes(f.trim()))) throw new Error('AI简历包含无法核对的原文依据，原简历未改动');
-      const facts = section.facts.map(f => f.trim()).filter(f => !/(?:1[3-9]\d{9}|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|身份证|银行卡|联系电话|家庭住址)/.test(f));
-      return facts.length ? '【' + section.title + '】\n' + facts.join('\n') : '';
+      if (!Array.isArray(section?.facts) || section.facts.length > 60) throw new Error('AI简历整理结构无效，原简历未改动');
+      const label = typeof section.title === 'string' ? section.title.trim() : '';
+      const title = aliases.get(label) || label;
+      const facts = section.facts.filter(f => titles.includes(title) && typeof f === 'string' &&
+        f.length <= 3000 && hasResumeEvidence(evidence, f)).map(f => f.trim());
+      skipped += section.facts.length - facts.length;
+      return facts.length ? '【' + title + '】\n' + facts.join('\n') : '';
     }).filter(Boolean);
     const output = lines.join('\n\n');
-    if (output.length < 20 || output.length > 60000) throw new Error('AI整理后的有效简历文字不足或过长，原简历未改动');
-    return output;
+    if (output.length < 20) throw new Error('AI整理结果中能核对的文字不足，原简历未改动。可直接粘贴简历文字');
+    if (output.length > 60000) throw new Error('AI整理后的简历文字过长，原简历未改动');
+    return { output, skipped };
   }
   async function analyze(c, job) { return retryAI(() => analyzeOnce(c, job), '职位分析'); }
   async function analyzeOnce(c, job) {
@@ -1191,11 +1232,13 @@
         const extracted = await globalThis.BossResumeReader.extract(file, message => { q('resumeProgress').textContent = message; });
         if (epoch !== importEpoch || state().task?.status === 'running') throw new Error('简历导入已取消');
         q('resumeProgress').textContent = '正在请求AI整理简历，失败会最多尝试3次……';
-        const output = await generateResume(c, extracted);
+        let skipped = 0;
+        const output = await generateResume(c, extracted, count => { skipped = count; });
         if (epoch !== importEpoch || state().task?.status === 'running' || form.elements.resume.value !== before || form.elements.provider.value !== provider) throw new Error('表单或任务状态已变化，未覆盖现有简历，请重新导入');
         form.elements.resume.value = output;
-        q('resumeProgress').textContent = `AI已整理并填入简历栏，共${output.length}字。请核对遗漏和内容后保存配置；未修改BOSS附件简历。`;
-        notify('简历已自动填入，核对后请保存配置');
+        const notice = skipped ? `已跳过${skipped}条无法核对或含隐私的信息。` : '';
+        q('resumeProgress').textContent = `AI已整理并填入简历栏，共${output.length}字。${notice}请核对内容和遗漏后保存配置。未修改BOSS附件简历。`;
+        notify(notice + '简历已填入，核对后请保存配置');
       } catch (error) { q('resumeProgress').textContent = error.message; throw error; }
       finally { apiTesting = false; q('resumeImport').disabled = false; }
     });
