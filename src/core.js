@@ -244,16 +244,18 @@
       startedAt: now, endAt: w?.end ?? null, windowId: w?.id ?? null, contacts: 0,
       nextScanAt: now, exhausted: false, visited: [], searchUrl: '', leaseToken: '' };
   }
+  const nextContactAt = (s, c) => (s.lastSendAt ?? 0) + c.sendIntervalSeconds * 1000;
+  const blocksContact = item => item.kind === 'contact' && ['sent', 'pending', 'uncertain', 'duplicate'].includes(item.status);
   function canSend(s, c, now, kind, entry) {
     if (!['contact', 'openOnly'].includes(kind) || !allowed(s, c, now) || !c.autoSend) return false;
     if (entry?.job && salaryBlocked(entry.job, c)) return false;
     if (kind === 'openOnly') return !!(c.openRejected && c.verifiedEmptyContact &&
       entry?.status === 'rejected' && !entry.handoff && !entry.openOnlyStatus &&
       !s.outbox.some(item => item.key === entry.key && ['contact', 'openOnly'].includes(item.kind)));
-    if (now < (s.lastSendAt ?? 0) + c.sendIntervalSeconds * 1000) return false;
+    if (now < nextContactAt(s, c)) return false;
     if (kind === 'contact' && s.task.contacts >= c.maxContacts) return false;
     if (kind === 'contact' && (!entry || entry.status !== 'eligible' || entry.handoff ||
-      s.outbox.some(item => item.key === entry.key && item.kind === 'contact' && ['sent', 'pending', 'uncertain', 'duplicate'].includes(item.status)))) return false;
+      s.outbox.some(item => item.key === entry.key && blocksContact(item)))) return false;
     return true;
   }
   function jobLink(raw) {
@@ -323,10 +325,53 @@
     if (error?.code === 'PAGE_HEALTH') return error.healthIssue?.kind === 'transient';
     return /未加载|尚未加载|加载失败|未找到聊天容器|等待.*超时|页面操作超时|操作按钮不可用|工作页在读取完成前已关闭/.test(error?.message || '');
   }
-  function runtimeStats(s) {
+  // Derive the display from one snapshot. Never overwrite the scheduler's eligible/uncertain states.
+  function contactView(entry, item, task, c, active, seconds) {
+    if (item?.status === 'pending' && active && item.taskId === task.id && !entry.handoff) {
+      return { label: '首聊处理中', reason: entry.retry?.action === 'send' ? '已预约，正在等待重试。' : '已预约首聊，等待处理结果。' };
+    }
+    if (entry.status !== 'eligible') return null;
+    if (item) {
+      if (['sent', 'duplicate'].includes(item.status)) return { label: '已联系', reason: '已有首聊记录，不重复发送。' };
+      return { label: '发送待核实', reason: '已有未确认的首聊记录，请核对聊天记录。' };
+    }
+    if (entry.handoff) return { label: '待人工处理', reason: entry.note ? '' : '自动处理已中断，请人工核对。' };
+    if (!task?.id || entry.taskId !== task.id || !active) {
+      const why = !task?.id || entry.taskId !== task.id ? '该记录不属于当前任务' :
+        task.status === 'paused' ? '任务已暂停' : task.status === 'stopped' ? '任务已停止' : '运行时段已结束';
+      return { label: '历史任务未发送', reason: why + '，不会自动补发。' };
+    }
+    if (!c.autoSend) return { label: '试运行预览', reason: '未开启自动发送，仅生成招呼语供预览。' };
+    if (entry.job && salaryBlocked(entry.job, c)) return { label: '低于最低日薪，已跳过', reason: hardFilter(entry.job, c).reason };
+    const greeting = entry.analysis?.greeting;
+    if (typeof greeting !== 'string' || !greeting.trim() || sensitive(greeting))
+      return { label: '待人工确认', reason: '招呼语为空或含敏感内容，已阻止自动发送。' };
+    if (task.contacts >= c.maxContacts)
+      return { label: '额度已满', reason: `本次任务已预约 ${task.contacts}/${c.maxContacts} 次首聊（含待核实），无法再预约。` };
+    if (seconds > 0)
+      return { label: '等待发送间隔', reason: `最小发送间隔 ${c.sendIntervalSeconds} 秒，剩余 ${seconds} 秒。` };
+    const reason = task.healthProbe ? '正在复查页面，恢复后再调度。' :
+      task.currentManualKey && task.currentJob?.jobId !== entry.job?.jobId ? '正在优先处理指定岗位链接。' :
+      '已满足首聊条件，等待系统按顺序调度。';
+    return { label: '等待发送', reason };
+  }
+  function runtimeStats(s, c, now) {
     const entries = Object.values(s.entries), sends = s.outbox.filter(x => x.kind !== 'openOnly');
+    const contactCounts = { 等待发送: 0, 等待发送间隔: 0, 试运行预览: 0, 额度已满: 0, 历史任务未发送: 0 };
+    const contactViews = new Map(), blocked = new Map();
+    const active = allowed(s, c, now), seconds = Math.ceil((nextContactAt(s, c) - now) / 1000);
+    for (const item of sends) if (item.key && blocksContact(item)) blocked.set(item.key, item);
+    let processing = 0;
+    for (const entry of entries) {
+      if (entry.hidden || !['eligible', 'uncertain'].includes(entry.status)) continue;
+      const view = contactView(entry, blocked.get(entry.key), s.task, c, active, seconds);
+      if (!view) continue;
+      contactViews.set(entry, view);
+      if (Object.hasOwn(contactCounts, view.label)) contactCounts[view.label]++;
+      if (view.label === '首聊处理中') processing++;
+    }
     return { analyzed: entries.filter(e => Number.isFinite(e.analysis?.score)).length,
-      eligible: entries.filter(e => e.status === 'eligible' && !e.handoff).length + sends.filter(x => x.status === 'pending').length,
+      contactCounts, contactViews, processing,
       sent: sends.filter(x => x.status === 'sent').length,
       uncertain: sends.filter(x => x.status === 'uncertain').length,
       retrying: entries.filter(e => e.retry && !e.handoff).length,

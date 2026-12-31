@@ -115,7 +115,64 @@ test('historical compaction preserves dedup keys, pending payloads and uncertain
 test('runtime statistics separate confirmed sends from open-only actions and uncertain sends', () => {
   const s = C.emptyState(); s.entries.a = { analysis: { score: 80 }, status: 'eligible' }; s.entries.b = { status: 'review', retry: {} };
   s.outbox = [{ kind: 'contact', status: 'sent' }, { kind: 'openOnly', status: 'sent' }, { kind: 'reply', status: 'uncertain' }];
-  assert.deepEqual(C.runtimeStats(s), { analyzed: 1, eligible: 1, sent: 1, uncertain: 1, retrying: 1, manual: 0 });
+  const { contactCounts, contactViews, ...totals } = C.runtimeStats(s, C.defaults(), Date.now());
+  assert.deepEqual(totals, { analyzed: 1, processing: 0, sent: 1, uncertain: 1, retrying: 1, manual: 0 });
+  assert.equal(contactCounts['历史任务未发送'], 1);
+  assert.equal(contactViews.size, 1);
+});
+
+test('contact reasons follow the saved mode, interval deadline, quota and task lifecycle without writing to state', () => {
+  const now = 1_800_000_000_000, c = C.defaults(), s = C.emptyState();
+  s.task = C.createTask(c, now);
+  const entry = s.entries.a = { key: 'a', taskId: s.task.id, status: 'eligible', analysis: { score: 90, greeting: '您好' } };
+  const check = (label, reason, at = now) => {
+    const before = structuredClone(s);
+    const stats = C.runtimeStats(s, c, at), view = stats.contactViews.get(entry);
+    assert.equal(view.label, label);
+    assert.match(view.reason, reason);
+    assert.equal(stats.contactCounts[label], 1);
+    assert.equal(Object.values(stats.contactCounts).reduce((a, b) => a + b), 1);
+    assert.deepEqual(s, before);
+  };
+  check('试运行预览', /自动发送/);
+  c.autoSend = true;
+  check('等待发送', /调度/);
+  s.lastSendAt = now - 150001;
+  check('等待发送间隔', /180 秒.*30 秒/);
+  check('等待发送间隔', /剩余 1 秒/, now + 29998);
+  check('等待发送', /调度/, now + 29999);
+  s.task.contacts = c.maxContacts;
+  check('额度已满', /50\/50/);
+  s.task.status = 'paused';
+  check('历史任务未发送', /暂停/);
+  s.task.status = 'stopped';
+  check('历史任务未发送', /停止/);
+  s.task.status = 'running'; s.task.endAt = now;
+  check('历史任务未发送', /时段/);
+  s.task = C.createTask(c, now + 1); c.autoSend = false;
+  check('历史任务未发送', /不会自动补发/);
+});
+
+test('reserved contacts, handoffs, duplicates and hidden entries never inflate the waiting counts', () => {
+  const now = Date.now(), c = { ...C.defaults(), autoSend: true, maxContacts: 1 }, s = C.emptyState();
+  s.task = C.createTask(c, now);
+  const add = (key, patch) => s.entries[key] = { key, taskId: s.task.id, status: 'eligible', analysis: { score: 88, greeting: '您好' }, ...patch };
+  const active = add('active'), next = add('next'), manual = add('manual', { handoff: true });
+  const duplicate = add('duplicate'), hidden = add('hidden', { hidden: true });
+  s.outbox.push({ key: duplicate.key, kind: 'contact', status: 'uncertain' });
+  const item = C.reserve(s, c, now, 'contact', active, {});
+  const stats = C.runtimeStats(s, c, now);
+  assert.equal(stats.processing, 1);
+  assert.equal(stats.contactViews.get(active).label, '首聊处理中');
+  assert.equal(stats.contactViews.get(next).label, '额度已满');
+  assert.equal(stats.contactViews.get(manual).label, '待人工处理');
+  assert.equal(stats.contactViews.get(duplicate).label, '发送待核实');
+  assert.equal(stats.contactViews.has(hidden), false);
+  assert.deepEqual(stats.contactCounts, { 等待发送: 0, 等待发送间隔: 0, 试运行预览: 0, 额度已满: 1, 历史任务未发送: 0 });
+  item.status = 'uncertain'; active.handoff = true;
+  const after = C.runtimeStats(s, c, now);
+  assert.equal(after.processing, 0);
+  assert.equal(after.contactViews.has(active), false);
 });
 
 test('employment wording and daily pay do not override BOSS search type', () => {

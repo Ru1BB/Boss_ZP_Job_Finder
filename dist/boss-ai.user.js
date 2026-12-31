@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOSS AI 求职助手
 // @namespace    local.boss-ai
-// @version      0.2.20
+// @version      0.2.21
 // @updateURL    https://7355608.site/userscripts/boss-ai.meta.js
 // @downloadURL  https://7355608.site/userscripts/boss-ai.user.js
 // @description  AI 职位筛选、受控沟通与北京时间调度；请先校准页面
@@ -651,16 +651,18 @@ return LocalResumeReader; }
       startedAt: now, endAt: w?.end ?? null, windowId: w?.id ?? null, contacts: 0,
       nextScanAt: now, exhausted: false, visited: [], searchUrl: '', leaseToken: '' };
   }
+  const nextContactAt = (s, c) => (s.lastSendAt ?? 0) + c.sendIntervalSeconds * 1000;
+  const blocksContact = item => item.kind === 'contact' && ['sent', 'pending', 'uncertain', 'duplicate'].includes(item.status);
   function canSend(s, c, now, kind, entry) {
     if (!['contact', 'openOnly'].includes(kind) || !allowed(s, c, now) || !c.autoSend) return false;
     if (entry?.job && salaryBlocked(entry.job, c)) return false;
     if (kind === 'openOnly') return !!(c.openRejected && c.verifiedEmptyContact &&
       entry?.status === 'rejected' && !entry.handoff && !entry.openOnlyStatus &&
       !s.outbox.some(item => item.key === entry.key && ['contact', 'openOnly'].includes(item.kind)));
-    if (now < (s.lastSendAt ?? 0) + c.sendIntervalSeconds * 1000) return false;
+    if (now < nextContactAt(s, c)) return false;
     if (kind === 'contact' && s.task.contacts >= c.maxContacts) return false;
     if (kind === 'contact' && (!entry || entry.status !== 'eligible' || entry.handoff ||
-      s.outbox.some(item => item.key === entry.key && item.kind === 'contact' && ['sent', 'pending', 'uncertain', 'duplicate'].includes(item.status)))) return false;
+      s.outbox.some(item => item.key === entry.key && blocksContact(item)))) return false;
     return true;
   }
   function jobLink(raw) {
@@ -730,10 +732,53 @@ return LocalResumeReader; }
     if (error?.code === 'PAGE_HEALTH') return error.healthIssue?.kind === 'transient';
     return /未加载|尚未加载|加载失败|未找到聊天容器|等待.*超时|页面操作超时|操作按钮不可用|工作页在读取完成前已关闭/.test(error?.message || '');
   }
-  function runtimeStats(s) {
+  // Derive the display from one snapshot. Never overwrite the scheduler's eligible/uncertain states.
+  function contactView(entry, item, task, c, active, seconds) {
+    if (item?.status === 'pending' && active && item.taskId === task.id && !entry.handoff) {
+      return { label: '首聊处理中', reason: entry.retry?.action === 'send' ? '已预约，正在等待重试。' : '已预约首聊，等待处理结果。' };
+    }
+    if (entry.status !== 'eligible') return null;
+    if (item) {
+      if (['sent', 'duplicate'].includes(item.status)) return { label: '已联系', reason: '已有首聊记录，不重复发送。' };
+      return { label: '发送待核实', reason: '已有未确认的首聊记录，请核对聊天记录。' };
+    }
+    if (entry.handoff) return { label: '待人工处理', reason: entry.note ? '' : '自动处理已中断，请人工核对。' };
+    if (!task?.id || entry.taskId !== task.id || !active) {
+      const why = !task?.id || entry.taskId !== task.id ? '该记录不属于当前任务' :
+        task.status === 'paused' ? '任务已暂停' : task.status === 'stopped' ? '任务已停止' : '运行时段已结束';
+      return { label: '历史任务未发送', reason: why + '，不会自动补发。' };
+    }
+    if (!c.autoSend) return { label: '试运行预览', reason: '未开启自动发送，仅生成招呼语供预览。' };
+    if (entry.job && salaryBlocked(entry.job, c)) return { label: '低于最低日薪，已跳过', reason: hardFilter(entry.job, c).reason };
+    const greeting = entry.analysis?.greeting;
+    if (typeof greeting !== 'string' || !greeting.trim() || sensitive(greeting))
+      return { label: '待人工确认', reason: '招呼语为空或含敏感内容，已阻止自动发送。' };
+    if (task.contacts >= c.maxContacts)
+      return { label: '额度已满', reason: `本次任务已预约 ${task.contacts}/${c.maxContacts} 次首聊（含待核实），无法再预约。` };
+    if (seconds > 0)
+      return { label: '等待发送间隔', reason: `最小发送间隔 ${c.sendIntervalSeconds} 秒，剩余 ${seconds} 秒。` };
+    const reason = task.healthProbe ? '正在复查页面，恢复后再调度。' :
+      task.currentManualKey && task.currentJob?.jobId !== entry.job?.jobId ? '正在优先处理指定岗位链接。' :
+      '已满足首聊条件，等待系统按顺序调度。';
+    return { label: '等待发送', reason };
+  }
+  function runtimeStats(s, c, now) {
     const entries = Object.values(s.entries), sends = s.outbox.filter(x => x.kind !== 'openOnly');
+    const contactCounts = { 等待发送: 0, 等待发送间隔: 0, 试运行预览: 0, 额度已满: 0, 历史任务未发送: 0 };
+    const contactViews = new Map(), blocked = new Map();
+    const active = allowed(s, c, now), seconds = Math.ceil((nextContactAt(s, c) - now) / 1000);
+    for (const item of sends) if (item.key && blocksContact(item)) blocked.set(item.key, item);
+    let processing = 0;
+    for (const entry of entries) {
+      if (entry.hidden || !['eligible', 'uncertain'].includes(entry.status)) continue;
+      const view = contactView(entry, blocked.get(entry.key), s.task, c, active, seconds);
+      if (!view) continue;
+      contactViews.set(entry, view);
+      if (Object.hasOwn(contactCounts, view.label)) contactCounts[view.label]++;
+      if (view.label === '首聊处理中') processing++;
+    }
     return { analyzed: entries.filter(e => Number.isFinite(e.analysis?.score)).length,
-      eligible: entries.filter(e => e.status === 'eligible' && !e.handoff).length + sends.filter(x => x.status === 'pending').length,
+      contactCounts, contactViews, processing,
       sent: sends.filter(x => x.status === 'sent').length,
       uncertain: sends.filter(x => x.status === 'uncertain').length,
       retrying: entries.filter(e => e.retry && !e.handoff).length,
@@ -1306,7 +1351,7 @@ return LocalResumeReader; }
 
 (function () {
   'use strict';
-  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.20';
+  const VERSION = typeof GM_info !== 'undefined' && GM_info.script?.version || '0.2.21';
   const C = globalThis.BossCore, { Adapter, DEFAULT_PROFILE } = globalThis.BossAdapter;
   const prefix = 'bossai.v1.', owner = crypto.randomUUID();
   const get = (k, fallback = null) => GM_getValue(prefix + k, fallback);
@@ -2421,6 +2466,10 @@ return LocalResumeReader; }
       .panel{display:none;width:min(520px,95vw);max-height:88vh;overflow:auto;background:#fff;border:1px solid #c8dbdd;border-radius:14px;box-shadow:0 12px 50px #102c3a40}
       header{position:sticky;top:0;z-index:2;padding:16px 18px;background:#eaf6f4;display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #c8dbdd}header h2{min-width:0}header #close{flex-shrink:0}h2{font-size:17px;margin:0}main{padding:16px}label{display:block;margin:9px 0 4px;font-size:13px}
       input:not([type=checkbox]):not([type=radio]),textarea,select{width:100%;border:1px solid #bdcdd4;border-radius:6px;padding:8px;color:#172b3a;background:#fff}textarea{min-height:74px;resize:vertical}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.actions{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}details{border-top:1px solid #e1e9eb;margin-top:14px;padding-top:10px}summary{cursor:pointer;font-weight:600}.status{white-space:pre-wrap;padding:10px;background:#f2f6f8;border-radius:7px;font-size:12px}.entry{border-bottom:1px solid #dfe7e9;padding:10px 0}.entry p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#087e77}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px} .pill{border-radius:10px;background:#eaf6f4;padding:2px 6px;font-size:12px}
+      .contact-state{margin:6px 0;padding:7px 10px;border-left:3px solid #087e77;background:#eff9f7;color:#155753;border-radius:4px;font-size:13px}
+      .contact-state.hold{border-color:#bf781e;background:#fff7e9;color:#804503}
+      .contact-state.inactive{border-color:#8599a4;background:#f2f6f8;color:#425965}
+      .contact-state p{margin:2px 0 0;font-variant-numeric:tabular-nums}
       .modes{border:0;min-width:0;margin:9px 0 0;padding:0}.modes legend{padding:0;font-size:13px;margin-bottom:4px}
       .choices{display:flex;gap:5px}.choices label{display:flex;flex:1;align-items:center;justify-content:center;gap:4px;min-height:39px;margin:0;cursor:pointer;border:1px solid #bdcdd4;border-radius:6px}
       .choices input{margin:0;accent-color:#087e77}.choices label:has(:checked){background:#eaf6f4;color:#08645f;border-color:#087e77;font-weight:600}
@@ -2691,25 +2740,39 @@ return LocalResumeReader; }
     const execution = !location.pathname.includes('/web/geek/jobs') ? '请在职位搜索页启动' :
       starting ? '正在申请本页执行' : t?.status === 'running' ? owned() ? '本页执行中' : '其他标签页执行中' : '就绪，点击开始将由本页执行';
     const waiting = activeRequest ? `\n${activeRequest.purpose}请求中：已等待${Math.max(0, Math.floor((Date.now() - activeRequest.startedAt) / 1000))}秒 / 上限${activeRequest.timeoutSeconds}秒，正文约${activeRequest.inputChars}字符` : '';
-    const stats = C.runtimeStats(s), taskLabel = { running: '运行中', paused: '已暂停', stopped: '已停止' };
+    const stats = C.runtimeStats(s, c, Date.now()), taskLabel = { running: '运行中', paused: '已暂停', stopped: '已停止' };
+    const breakdown = Object.entries(stats.contactCounts).map(([label, count]) => label + ' ' + count).join(' · ');
     const cleanup = s.maintenance ? `\n上次自动清理：${fmt(s.maintenance.at)}，移除${s.maintenance.removed}项过期标记、精简${s.maintenance.compacted}条旧发送正文` : '';
-    q('status').textContent = `${execution} · ${c.autoSend ? '自动发送模式' : '试运行，不发送'}\n求职类型：${C.EMPLOYMENT_LABELS[c.employmentMode]}${c.employmentMode === 'campus' ? ' · 不限日薪' : ''}\n任务：${taskLabel[t?.status] || '未启动'} · 首聊预约 ${t?.contacts || 0}/${c.maxContacts}（含待核实）\n累计：已评分${stats.analyzed} · 待发送${stats.eligible} · 确认发送${stats.sent} · 发送待核实${stats.uncertain} · 临时重试${stats.retrying} · 待人工${stats.manual}\n下次刷新/扫描：${t?.exhausted ? '已遍历，等待刷新：' + fmt(t?.nextScanAt) : fmt(t?.nextScanAt)}\n停止：${fmt(t?.endAt)}\n${currentActivity()}\n最近情况：${logMessage || s.logs[0]?.message || '暂无记录'}${waiting}${cleanup}`;
+    q('status').textContent = `${execution} · ${c.autoSend ? '自动发送模式' : '试运行，不发送'}\n求职类型：${C.EMPLOYMENT_LABELS[c.employmentMode]}${c.employmentMode === 'campus' ? ' · 不限日薪' : ''}\n任务：${taskLabel[t?.status] || '未启动'} · 首聊预约 ${t?.contacts || 0}/${c.maxContacts}（含待核实）\n达标未发送：${breakdown}\n首聊处理中 ${stats.processing} · 临时重试 ${stats.retrying} · 待人工 ${stats.manual}\n累计：已评分${stats.analyzed} · 确认发送${stats.sent} · 发送待核实${stats.uncertain}\n下次刷新/扫描：${t?.exhausted ? '已遍历，等待刷新：' + fmt(t?.nextScanAt) : fmt(t?.nextScanAt)}\n停止：${fmt(t?.endAt)}\n${currentActivity()}\n最近情况：${logMessage || s.logs[0]?.message || '暂无记录'}${waiting}${cleanup}`;
     q('manualQueue').textContent = manualRequests().filter(x => ['queued', 'processing'].includes(x.status)).map(x =>
       (x.status === 'processing' && t?.status === 'running' && x.taskId === t.id ? '处理中：' : '等待：') + x.job.url).join('\n') || '暂无等待链接';
     q('manualQueue').style.whiteSpace = 'pre-wrap';
     const entries = q('entries'); entries.replaceChildren();
-    const labels = { eligible: '待发送/试运行预览', review: '待人工确认', rejected: '不匹配', salaryRejected: '低于最低日薪，已跳过', existing: '已有沟通，跳过', contacted: '已联系', uncertain: '发送待核实', retryable: '发送前中断，待重新评估' };
+    const labels = { review: '待人工确认', rejected: '不匹配', salaryRejected: '低于最低日薪，已跳过', existing: '已有沟通，跳过', contacted: '已联系', uncertain: '发送待核实', retryable: '发送前中断，待重新评估' };
     for (const entry of Object.values(s.entries).filter(entry => !entry.hidden).slice(-60).reverse()) {
       const el = document.createElement('div'); el.className = 'entry';
       const scoreMaxima = entry.analysis?.scoreMaxima || (entry.analysis?.scoringVersion === 1 ? { skills: 40, experience: 25, requirements: 20, preferences: 5, bonus: 10 } : Object.fromEntries(C.SCORING.map(x => [x.key, x.max])));
       const a = document.createElement('a'); a.textContent = entry.job.title || entry.job.jobId; a.href = new Adapter().safeUrl(entry.job.url).href; a.target = '_blank'; a.rel = 'noopener noreferrer'; el.append(a);
-      for (const text of ['薪资：' + (entry.job.salary || '未读取到（不影响运行）'), `${labels[entry.status] || entry.status}${entry.handoff ? ' · 待人工处理' : ''} ${entry.analysis ? entry.analysis.score + '分' : ''}`,
+      const view = stats.contactViews.get(entry);
+      const score = Number.isFinite(entry.analysis?.score) ? ' · ' + entry.analysis.score + '分' : '';
+      if (view) {
+        const box = document.createElement('div'), title = document.createElement('strong');
+        const tone = ['历史任务未发送', '试运行预览'].includes(view.label) ? 'inactive' :
+          ['等待发送', '首聊处理中', '已联系'].includes(view.label) ? '' : 'hold';
+        box.className = 'contact-state ' + tone;
+        title.textContent = view.label + score; box.append(title);
+        if (view.reason) {
+          const reason = document.createElement('p'); reason.textContent = view.reason; box.append(reason);
+        }
+        el.append(box);
+      }
+      for (const text of ['薪资：' + (entry.job.salary || '未读取到（不影响运行）'), view ? '' : `${labels[entry.status] || entry.status}${entry.handoff ? ' · 待人工处理' : ''}${score}`,
         entry.analysis ? entry.analysis.scoreBreakdown && [1, 2].includes(entry.analysis.scoringVersion) ? '评分构成' + (entry.analysis.scoringVersion === 1 ? '（旧权重）' : '') + '：' + C.SCORING.map(x => x.label + ' ' + entry.analysis.scoreBreakdown[x.key] + '/' + scoreMaxima[x.key]).join('；') + (entry.analysis.hasBonusRequirements ? '' : '（岗位无加分条款，末项中性计分）') : '评分方式：旧版综合评分，未应用分项权重' : '',
         entry.analysis?.reason, entry.analysis?.doubts?.join('；'), entry.note,
         entry.analysis?.greeting ? '招呼预览：' + C.greetingMessage(entry.analysis.greeting, c.resume, entry.job, c.includePluginIntro) : '']) {
         if (!text) continue; const p = document.createElement('p'); p.textContent = text; el.append(p);
       }
-      if (['uncertain', 'retryable'].includes(entry.status)) {
+      if (!view && ['uncertain', 'retryable'].includes(entry.status)) {
         const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '我已核实未发送，重新评估';
         retry.disabled = t?.status === 'running' || busy || starting;
         retry.title = '仅在核对该会话全部历史、确认没有发出招呼后使用；不会清空计数，不会立即发送';
